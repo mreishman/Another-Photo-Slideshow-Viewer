@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 
+mod browser;
 mod photos;
 mod preferences;
 mod shuffle;
 mod view;
 mod win;
 
+use browser::{Browser, PAGE};
 use photos::{Job, Output, Photo, Worker};
 use preferences::{Preferences, MAX_RECENT};
 use shuffle::Shuffle;
@@ -36,6 +38,8 @@ thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 type FolderScan = mpsc::Receiver<std::io::Result<Vec<PathBuf>>>;
 
 struct App {
+    browser: Browser,
+    search: Handle,
     preferences: Preferences,
     active_folder: Option<PathBuf>,
     scanning: Option<(PathBuf, FolderScan)>,
@@ -65,7 +69,7 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Action { Open, Settings, Previous, Play, Next, Interval, Display, Fullscreen, Thumb(usize) }
+enum Action { Open, Settings, Previous, Play, Next, Interval, Display, Fullscreen, Grid, Sort, PageBack, PageNext, Thumb(usize) }
 
 impl App {
     fn new(preferences: Preferences) -> Self {
@@ -73,7 +77,7 @@ impl App {
         let interval = preferences.interval;
         let loop_slides = preferences.looping;
         Self {
-            preferences, active_folder: None, scanning: None, folder_epoch: 0,
+            browser: Browser::default(), search: null_mut(), preferences, active_folder: None, scanning: None, folder_epoch: 0,
             files: Vec::new(), index: 0, shown: None, direction: 1, frame: None, view: View::default(), drag: None, thumbs: HashMap::new(),
             failed: HashSet::new(), worker: Worker::new(), generation: 0,
             playing: false, loading: false, interval, deadline: Instant::now(),
@@ -138,6 +142,8 @@ impl App {
         self.scanning = None;
         self.active_folder = folder;
         self.files = files;
+        self.browser.strip = None;
+        if self.browser.grid { self.browser.rebuild(&self.files); }
         self.folder_epoch += 1;
         self.index = 0;
         self.shown = None;
@@ -182,23 +188,41 @@ impl App {
     }
 
     fn first_thumb(&self) -> usize {
-        self.index.saturating_sub(2).min(self.files.len().saturating_sub(5))
+        self.browser.strip.unwrap_or_else(|| self.index.saturating_sub(2)).min(self.files.len().saturating_sub(5))
     }
 
     fn request(&mut self) {
-        self.generation += 1;
-        let start = self.first_thumb();
-        let end = (start + 5).min(self.files.len());
-        self.thumbs.retain(|index, _| (start..end).contains(index));
-        let thumbs = (start..end).filter(|i| !self.thumbs.contains_key(i))
-            .map(|i| (i, self.files[i].clone())).collect();
         let selected = self.files.get(self.index).cloned().map(|p| (self.index, p));
         self.loading = selected.is_some();
+        self.request_images(selected);
+    }
+
+    fn refresh_thumbs(&mut self) {
+        if self.loading {
+            self.browser.refresh_pending = true;
+        } else {
+            self.request_images(None);
+        }
+    }
+
+    fn request_images(&mut self, selected: Option<(usize, PathBuf)>) {
+        self.browser.refresh_pending = false;
+        self.generation += 1;
+        let visible: Vec<_> = if self.browser.grid {
+            self.browser.visible().to_vec()
+        } else {
+            let start = self.first_thumb();
+            (start..(start + 5).min(self.files.len())).collect()
+        };
+        self.thumbs.retain(|index, _| visible.contains(index));
+        let thumbs = visible.into_iter().filter(|i| !self.thumbs.contains_key(i))
+            .map(|i| (i, self.files[i].clone())).collect();
         let upcoming = match &self.shuffle {
             Some(shuffle) => shuffle.peek(1, &self.failed),
             None => self.next_index(1),
         };
-        let prefetch = upcoming.map(|i| self.files[i].clone());
+        let prefetch = (!self.browser.grid && selected.is_some())
+            .then(|| upcoming.map(|i| self.files[i].clone())).flatten();
         self.worker.request(Job { generation: self.generation, folder_epoch: self.folder_epoch, selected, thumbs, prefetch });
     }
 
@@ -232,6 +256,7 @@ impl App {
 
     fn select(&mut self, index: usize) {
         self.index = index;
+        self.browser.strip = None;
         self.status.clear();
         self.reset_timer();
         self.request();
@@ -292,6 +317,7 @@ impl App {
             }
             redraw = true;
         }
+        if !self.loading && self.browser.refresh_pending { self.refresh_thumbs(); }
         if self.playing && !self.loading && Instant::now() >= self.deadline {
             self.step(1);
             redraw = true;
@@ -312,6 +338,7 @@ struct Layout {
     tray: Rect,
     controls: Vec<(Action, Rect)>,
     counter: Rect,
+    scrollbar: Rect,
 
 }
 
@@ -320,7 +347,28 @@ impl Layout {
         let d = |n| n * scale / 96;
         let (w, h) = (area.width(), area.height());
         let full = app.fullscreen();
-        let tray_height = if app.files.is_empty() { 0 } else { d(100) };
+        if app.browser.grid && !full {
+            let mut controls = vec![
+                (Action::Grid, Rect::new(d(10), d(8), d(120), d(34))),
+                (Action::Sort, Rect::new(w - d(180), d(8), d(170), d(34))),
+                (Action::PageBack, Rect::new(d(10), h - d(44), d(110), d(34))),
+                (Action::PageNext, Rect::new(w - d(120), h - d(44), d(110), d(34))),
+            ];
+            let tile_width = (w - d(44)) / 4;
+            let tile_height = (h - d(110)) / 2;
+            for (slot, &index) in app.browser.visible().iter().enumerate() {
+                let x = d(10) + (slot % 4) as i32 * (tile_width + d(8));
+                let y = d(54) + (slot / 4) as i32 * (tile_height + d(8));
+                controls.push((Action::Thumb(index), Rect::new(x, y, tile_width, tile_height)));
+            }
+            return Self {
+                canvas: Rect::new(0, d(50), w, (h - d(98)).max(0)),
+                bar: Rect::new(0, 0, w, d(50)), tray: Rect::default(), controls,
+                counter: Rect::new(w / 2 - d(90), h - d(44), d(180), d(34)),
+                scrollbar: Rect::default(),
+            };
+        }
+        let tray_height = if app.files.is_empty() { 0 } else { d(117) };
         let footer = h - d(58);
         let tray_top = footer - tray_height;
         let mut controls = Vec::new();
@@ -328,8 +376,10 @@ impl Layout {
             Self {
                 canvas: area, bar: Rect::default(), tray: Rect::default(), controls: Vec::new(),
                 counter: Rect::new(w / 2 + d(71), h - d(61), d(75), d(38)),
+                scrollbar: Rect::default(),
             }
         } else {
+            controls.push((Action::Grid, Rect::new(d(156), d(7), d(90), d(35))));
             controls.push((Action::Open, Rect::new(d(14), d(7), d(133), d(35))));
             controls.push((Action::Display, Rect::new(w - d(252), d(7), d(128), d(35))));
             controls.push((Action::Settings, Rect::new(w - d(112), d(7), d(98), d(35))));
@@ -338,13 +388,16 @@ impl Layout {
             let tile = (w - d(20) - d(7) * slots.saturating_sub(1)) / slots.max(1);
             for slot in 0..slots {
                 controls.push((Action::Thumb(start + slot as usize),
-                    Rect::new(d(10) + slot * (tile + d(7)), tray_top + d(8), tile, tray_height - d(16))));
+                    Rect::new(d(10) + slot * (tile + d(7)), tray_top + d(8), tile, tray_height - d(32))));
             }
             Self {
                 canvas: Rect::new(0, d(48), w, (tray_top - d(48)).max(0)),
                 bar: Rect::new(0, 0, w, d(48)),
                 tray: Rect::new(0, tray_top, w, tray_height), controls: Vec::new(),
                 counter: Rect::new(w / 2 + d(119), footer + d(10), d(82), d(38)),
+                scrollbar: if app.files.len() > 5 {
+                    Rect::new(d(10), footer - d(18), w - d(20), d(12))
+                } else { Rect::default() },
 
             }
         };
@@ -409,6 +462,23 @@ fn inset(area: Rect, amount: i32) -> Rect {
     Rect::new(area.left + amount, area.top + amount, area.width() - 2 * amount, area.height() - 2 * amount)
 }
 
+fn scrollbar_thumb(track: Rect, app: &App) -> Rect {
+    let width = (track.width() as usize * 5 / app.files.len()).max(24).min(track.width() as usize);
+    let x = (track.width() as usize - width) * app.first_thumb() / (app.files.len() - 5);
+    Rect::new(track.left + x as i32, track.top, width as i32, track.height())
+}
+
+fn seek_thumbnails(app: &mut App, track: Rect, x: i32) {
+    let width = scrollbar_thumb(track, app).width();
+    let travel = (track.width() - width).max(1);
+    let position = (x - track.left - width / 2).clamp(0, travel) as usize;
+    let first = (position * (app.files.len() - 5) + travel as usize / 2) / travel as usize;
+    if first != app.first_thumb() {
+        app.browser.strip = Some(first);
+        app.refresh_thumbs();
+    }
+}
+
 unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     let d = |n| n * scale / 96;
     let layout = Layout::new(area, scale, app);
@@ -417,7 +487,9 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     SetBkMode(dc, 1);
     SetStretchBltMode(dc, 3);
     fill(dc, area, BACK);
-    if let Some(photo) = &app.frame {
+    if app.browser.grid {
+        if app.browser.results.is_empty() { label(dc, layout.canvas, "No matching photos", MUTED); }
+    } else if let Some(photo) = &app.frame {
         let viewport = layout.canvas;
         if viewport.width() > 0 && viewport.height() > 0 {
             let saved = SaveDC(dc);
@@ -440,11 +512,21 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     } else if app.overlay() {
         fill(dc, Rect::new(area.width() / 2 - d(156), area.bottom - d(68), d(315), d(52)), PANEL);
     }
+    if layout.scrollbar.width() > 0 {
+        fill(dc, layout.scrollbar, BACK);
+        fill(dc, scrollbar_thumb(layout.scrollbar, app), MUTED);
+    }
     for (action, bounds) in layout.controls {
         if let Action::Thumb(index) = action {
             let border = if index == app.index || app.focus == Some(action) { ACCENT } else { LINE };
             fill(dc, bounds, border);
-            let inside = inset(bounds, d(2).max(1));
+            let mut inside = inset(bounds, d(2).max(1));
+            if app.browser.grid {
+                let footer = Rect::new(inside.left, inside.bottom - d(24), inside.width(), d(24));
+                fill(dc, footer, PANEL);
+                label(dc, inset(footer, d(3)), &app.files[index].file_name().unwrap_or_default().to_string_lossy(), TEXT);
+                inside.bottom = footer.top;
+            }
             fill(dc, inside, BACK);
             if let Some(Some(photo)) = app.thumbs.get(&index) {
                 fitted(dc, inside, photo);
@@ -454,6 +536,8 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
             continue;
         }
         let disabled = match action {
+            Action::PageBack => app.browser.offset == 0,
+            Action::PageNext => app.browser.offset + PAGE >= app.browser.results.len(),
             Action::Previous => !app.can_step(-1),
             Action::Next => !app.can_step(1),
             Action::Play => app.files.len() < 2,
@@ -464,6 +548,10 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
         fill(dc, bounds, border);
         fill(dc, inset(bounds, d(if app.focus == Some(action) { 2 } else { 1 }).max(1)), face);
         let caption = match action {
+            Action::Grid => if app.browser.grid { "Back to viewer" } else { "Grid" }.to_owned(),
+            Action::Sort => if app.browser.by_date { "Sort: Date modified" } else { "Sort: Name" }.to_owned(),
+            Action::PageBack => "Previous page".to_owned(),
+            Action::PageNext => "Next page".to_owned(),
             Action::Open => "Open folder".to_owned(),
             Action::Settings => "Settings".to_owned(),
             Action::Previous => "\u{23ee}".to_owned(),
@@ -480,7 +568,12 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     }
     if !app.fullscreen() || app.overlay() {
         let index = app.shown.map_or(0, |index| index + 1);
-        label(dc, layout.counter, &format!("{index} / {}", app.files.len()), TEXT);
+        let counter = if app.browser.grid {
+            format!("Page {} / {}  |  {} photos", app.browser.offset / PAGE + 1, app.browser.results.len().div_ceil(PAGE).max(1), app.browser.results.len())
+        } else {
+            format!("{index} / {}", app.files.len())
+        };
+        label(dc, layout.counter, &counter, TEXT);
     }
     if !app.status.is_empty() || !app.failed.is_empty() || (app.loading && app.frame.is_some()) {
         let status = if app.status.is_empty() { "Loading photo…" } else { &app.status };
@@ -575,13 +668,13 @@ unsafe fn fullscreen(window: Handle) {
 }
 
 unsafe fn settings(window: Handle, action: Action) {
-    let (interval, looping, shuffled, subfolders, recent, mut point) = APP.with(|state| {
+    let (interval, looping, shuffled, subfolders, has_slideshow, recent, mut point) = APP.with(|state| {
         let state = state.borrow();
         let app = state.as_ref().unwrap();
         let layout = Layout::new(client(window), dpi(window), app);
         let bounds = layout.controls.iter().find(|(item, _)| *item == action)
             .map(|(_, bounds)| *bounds).unwrap_or_default();
-        (app.interval, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
+        (app.interval, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(), app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
     });
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
@@ -594,9 +687,11 @@ unsafe fn settings(window: Handle, action: Action) {
         AppendMenuW(menu, if looping { 8 } else { 0 }, 5, wide("Loop slideshow").as_ptr());
         AppendMenuW(menu, if shuffled { 8 } else { 0 }, 6, wide("Shuffle slideshow").as_ptr());
         AppendMenuW(menu, if subfolders { 8 } else { 0 }, 7, wide("Include subfolders").as_ptr());
+        AppendMenuW(menu, if has_slideshow { 0 } else { 1 }, 9, wide("Clear slideshow").as_ptr());
         if !recent.is_empty() {
             AppendMenuW(menu, 0x800, 0, null());
             AppendMenuW(menu, 0x02, 0, wide("Recent folders").as_ptr());
+            AppendMenuW(menu, 0, 8, wide("Clear recent folders").as_ptr());
             for (index, path) in recent.iter().enumerate() {
                 let label = path.to_string_lossy().replace('&', "&&");
                 AppendMenuW(menu, 0, 10 + index, wide(&label).as_ptr());
@@ -627,6 +722,11 @@ unsafe fn settings(window: Handle, action: Action) {
                 let path = app.scanning.as_ref().map(|(path, _)| path.clone())
                     .or_else(|| app.active_folder.clone());
                 if let Some(path) = path { app.set_folder(path); }
+            }
+            8 => app.preferences.recent.clear(),
+            9 => {
+                app.open_photos(Vec::new(), None);
+                return;
             }
             id if (10..10 + MAX_RECENT as u32).contains(&id) => {
                 if let Some(path) = recent.get((id - 10) as usize) {
@@ -686,6 +786,19 @@ unsafe fn display_menu(window: Handle) {
     });
 }
 
+unsafe fn sync_search(window: Handle, focus: bool) {
+    let (edit, visible) = APP.with(|state| {
+        let state = state.borrow();
+        let app = state.as_ref().unwrap();
+        (app.search, app.browser.grid)
+    });
+    if !edit.is_null() {
+        ShowWindow(edit, if visible { 5 } else { 0 });
+        if visible && focus { SetFocus(edit); }
+    }
+    InvalidateRect(window, null(), 0);
+}
+
 unsafe fn activate(window: Handle, action: Action) {
     match action {
         Action::Open => {
@@ -707,17 +820,41 @@ unsafe fn activate(window: Handle, action: Action) {
             });
         }
         Action::Settings | Action::Interval => settings(window, action),
-        Action::Fullscreen => fullscreen(window),
+        Action::Fullscreen => {
+            let grid = APP.with(|state| state.borrow().as_ref().is_some_and(|app| app.browser.grid));
+            if grid { activate(window, Action::Grid); }
+            fullscreen(window);
+        }
         Action::Display => display_menu(window),
         action => APP.with(|state| {
             let mut state = state.borrow_mut();
             let app = state.as_mut().unwrap();
             match action {
-                Action::Previous => { app.step(-1); }
-                Action::Next => { app.step(1); }
-                Action::Play => app.toggle(),
+                Action::Grid if !app.fullscreen() => {
+                    app.browser.grid = !app.browser.grid;
+                    app.focus = None;
+                    if app.browser.grid {
+                        app.playing = false;
+                        app.browser.rebuild(&app.files);
+                    }
+                    app.refresh_thumbs();
+                }
+                Action::Sort | Action::PageBack | Action::PageNext if app.browser.grid => {
+                    if action == Action::Sort {
+                        app.browser.by_date = !app.browser.by_date;
+                        app.browser.rebuild(&app.files);
+                    } else {
+                        app.browser.page(if action == Action::PageBack { -1 } else { 1 });
+                    }
+                    app.refresh_thumbs();
+                }
+                Action::Previous if !app.browser.grid => { app.step(-1); }
+                Action::Next if !app.browser.grid => { app.step(1); }
+                Action::Play if !app.browser.grid => app.toggle(),
                 Action::Thumb(index) if !app.loading && app.scanning.is_none() && index < app.files.len() => {
+                    let from_grid = std::mem::take(&mut app.browser.grid);
                     app.direction = 1;
+                    app.playing |= from_grid && app.files.len() > 1;
                     app.select(index);
                 }
                 _ => {}
@@ -725,13 +862,14 @@ unsafe fn activate(window: Handle, action: Action) {
             app.reveal();
         }),
     }
-    InvalidateRect(window, null(), 0);
+    sync_search(window, action == Action::Grid);
 }
 
 unsafe fn key(window: Handle, key: usize) -> bool {
     let action = match key {
         0x4f if GetKeyState(0x11) < 0 => Some(Action::Open),
         0x7a => Some(Action::Fullscreen),
+        0x47 => Some(Action::Grid),
         0x4d => Some(Action::Display),
         0x30 | 0x60 | 0x6b | 0xbb | 0x6d | 0xbd => {
             APP.with(|state| {
@@ -750,7 +888,7 @@ unsafe fn key(window: Handle, key: usize) -> bool {
         0x27 => Some(Action::Next),
         0x20 => Some(Action::Play),
         0x0d => APP.with(|state| state.borrow().as_ref().and_then(|app| app.focus)),
-        0x1b => APP.with(|state| state.borrow().as_ref().filter(|app| app.fullscreen()).map(|_| Action::Fullscreen)),
+        0x1b => APP.with(|state| state.borrow().as_ref().and_then(|app| if app.fullscreen() { Some(Action::Fullscreen) } else if app.browser.grid { Some(Action::Grid) } else { None })),
         9 => {
             let backwards = GetKeyState(0x10) < 0;
             APP.with(|state| {
@@ -804,6 +942,18 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
             minimum.min_track = Point { x: 600 * dpi(window) / 96, y: 390 * dpi(window) / 96 };
         }
         0x0100 if key(window, wp) => {}
+        0x0111 if (wp & 0xffff) == 101 && (wp >> 16) == 0x0300 => {
+            let mut value = [0u16; 1024];
+            let count = GetWindowTextW(lp as Handle, value.as_mut_ptr(), value.len() as i32);
+            APP.with(|state| {
+                if let Some(app) = state.borrow_mut().as_mut() {
+                    app.browser.query = String::from_utf16_lossy(&value[..count as usize]);
+                    app.browser.filter(&app.files);
+                    app.refresh_thumbs();
+                }
+            });
+            InvalidateRect(window, null(), 0);
+        }
         0x0113 if wp == 1 => {
             let redraw = APP.with(|state| state.borrow_mut().as_mut().is_some_and(App::tick));
             if redraw { InvalidateRect(window, null(), 0); }
@@ -811,7 +961,11 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
         0x020a => {
             APP.with(|state| {
                 if let Some(app) = state.borrow_mut().as_mut() {
-                    if app.frame.is_some() {
+                    if app.browser.grid {
+                        let direction = if (wp >> 16) as i16 > 0 { -1 } else { 1 };
+                        app.browser.page(direction);
+                        app.refresh_thumbs();
+                    } else if app.frame.is_some() {
                         app.view.zoom(f64::from((wp >> 16) as i16) / 120.0);
                     }
                 }
@@ -820,7 +974,7 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
         }
         0x0215 => {
             APP.with(|state| {
-                if let Some(app) = state.borrow_mut().as_mut() { app.drag = None; }
+                if let Some(app) = state.borrow_mut().as_mut() { app.drag = None; app.browser.scrollbar_drag = false; }
             });
         }
         0x0200..=0x0202 => {
@@ -829,16 +983,24 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
                 let mut state = state.borrow_mut();
                 let app = state.as_mut()?;
                 app.pointer = pointer;
+                let layout = Layout::new(client(window), dpi(window), app);
+                if msg == 0x0201 && layout.scrollbar.contains(pointer) {
+                    app.browser.scrollbar_drag = true;
+                }
+                if app.browser.scrollbar_drag {
+                    if layout.scrollbar.width() > 0 { seek_thumbnails(app, layout.scrollbar, pointer.x); }
+                    if msg == 0x0202 { app.browser.scrollbar_drag = false; }
+                    return None;
+                }
                 if msg == 0x0200 {
                     if let (Some(last), Some(photo)) = (app.drag, &app.frame) {
-                        let canvas = Layout::new(client(window), dpi(window), app).canvas;
+                        let canvas = layout.canvas;
                         app.view.pan(canvas, photo.width, photo.height, pointer.x - last.x, pointer.y - last.y);
                         app.drag = Some(pointer);
                     }
                 }
-                let layout = Layout::new(client(window), dpi(window), app);
                 app.reveal();
-                if msg == 0x0201 && app.frame.is_some() && layout.canvas.contains(pointer)
+                if msg == 0x0201 && !app.browser.grid && app.frame.is_some() && layout.canvas.contains(pointer)
                     && !layout.controls.iter().any(|(_, rect)| rect.contains(pointer))
                 {
                     app.drag = Some(pointer);
@@ -850,7 +1012,7 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
                 }
                 None
             });
-            if msg == 0x0201 && APP.with(|state| state.borrow().as_ref().is_some_and(|app| app.drag.is_some())) {
+            if msg == 0x0201 && APP.with(|state| state.borrow().as_ref().is_some_and(|app| app.drag.is_some() || app.browser.scrollbar_drag)) {
                 SetCapture(window);
             }
             if msg == 0x0202 { ReleaseCapture(); }
@@ -868,6 +1030,11 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
         }
         0x02e0 => {
             let bounds = *(lp as *const Rect);
+            let edit = APP.with(|state| state.borrow().as_ref().map_or(null_mut(), |app| app.search));
+            if !edit.is_null() {
+                let d = |n| n * (wp as u16 as i32) / 96;
+                SetWindowPos(edit, null_mut(), d(144), d(9), d(240), d(32), 0x14);
+            }
             let full = APP.with(|state| state.try_borrow().ok().and_then(|s| s.as_ref().map(App::fullscreen)).unwrap_or(false));
             if !full {
                 SetWindowPos(window, null_mut(), bounds.left, bounds.top, bounds.width(), bounds.height(), 0x14);
@@ -894,7 +1061,7 @@ fn main() {
         let window = if RegisterClassW(&class) == 0 {
             null_mut()
         } else {
-            CreateWindowExW(0, name.as_ptr(), title.as_ptr(), WINDOW_STYLE,
+            CreateWindowExW(0, name.as_ptr(), title.as_ptr(), WINDOW_STYLE | 0x02000000,
                 i32::MIN, i32::MIN, 1100, 740, null_mut(), null_mut(), instance, null_mut())
         };
         if window.is_null() {
@@ -908,6 +1075,15 @@ fn main() {
                 app.set_folder(path);
             }
             APP.with(|state| *state.borrow_mut() = Some(app));
+            let screen_dpi = dpi(window);
+            let d = |n| n * screen_dpi / 96;
+            let search = CreateWindowExW(0x200, wide("EDIT").as_ptr(), null(),
+                0x40010080, d(144), d(9), d(240), d(32), window, 101usize as Handle, instance, null_mut());
+            if !search.is_null() {
+                SendMessageW(search, 0x1501, 1, wide("Search filenames").as_ptr() as isize);
+                SendMessageW(search, 0x00c5, 1023, 0);
+            }
+            APP.with(|state| state.borrow_mut().as_mut().unwrap().search = search);
             let dark = 1i32;
             DwmSetWindowAttribute(window, 20, (&dark as *const i32).cast(), 4);
             SetTimer(window, 1, 45, null_mut());
@@ -915,6 +1091,14 @@ fn main() {
             ShowWindow(window, 5);
             let mut message: Message = zeroed();
             while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
+                if message.window == search && message.message == 0x0100 {
+                    match message.wparam {
+                        0x1b => { activate(window, Action::Grid); continue; }
+                        0x7a => { activate(window, Action::Fullscreen); continue; }
+                        9 | 0x0d => { SetFocus(window); continue; }
+                        _ => {}
+                    }
+                }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }

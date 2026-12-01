@@ -54,6 +54,20 @@ Unreadable photos are skipped during playback and manual navigation. The
 viewer shows how many it skipped in the current slideshow. Shuffle history
 tracks loaded photos, and navigation waits for the current load to finish.
 
+## Browsing photos
+
+Drag the scrollbar under the thumbnail strip to browse without changing the
+current photo. Choose **Grid** or press **G** to open the thumbnail grid.
+Search by filename, sort by name or newest modification date, and browse pages
+with the mouse wheel or the page buttons. Selecting a photo starts the slideshow
+from it. Grid filters and sorting only affect the grid.
+
+Use **Settings → Clear slideshow** to close the current photos and stop playback.
+You can still reopen a recent folder, and the original files stay in place.
+
+Use **Settings → Clear recent folders** to erase the saved folder history
+while keeping the current slideshow open.
+
 ## Viewing controls
 
 Click the display mode dropdown or press **M** to choose from **Fit**, **Fill**,

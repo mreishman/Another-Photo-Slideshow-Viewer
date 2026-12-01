@@ -13,7 +13,7 @@
 - Keep shuffle history limited to photos that appeared on screen.
 - Add regression tests for rapid navigation and corrupt photos.
 
-## 0.6.0 — Easier browsing
+## 0.6.0 — Easier browsing (implemented)
 
 - Add a **Clear recent folders** button that clears saved folder history while keeping the current slideshow open.
 - Add a horizontal scrollbar beneath the thumbnail strip to browse the full slideshow.

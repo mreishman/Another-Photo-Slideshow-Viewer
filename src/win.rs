@@ -85,6 +85,9 @@ extern "system" {
         x: i32, y: i32, w: i32, h: i32, parent: Handle, menu: Handle, instance: Handle,
         param: Handle) -> Handle;
     pub fn DefWindowProcW(w: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+    pub fn SendMessageW(window: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+    pub fn SetFocus(window: Handle) -> Handle;
+    pub fn GetWindowTextW(window: Handle, text: *mut u16, max: i32) -> i32;
     pub fn ShowWindow(w: Handle, command: i32) -> i32;
     pub fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
     pub fn GetMessageW(msg: *mut Message, w: Handle, low: u32, high: u32) -> i32;
