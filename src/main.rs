@@ -2,14 +2,15 @@
 
 mod browser;
 mod photos;
+mod playlist;
 mod preferences;
 mod shuffle;
 mod view;
 mod win;
 
-use browser::{Browser, PAGE};
+use browser::Browser;
 use photos::{Job, Output, Photo, Worker};
-use preferences::{Preferences, MAX_RECENT};
+use preferences::{Preferences, Session, MAX_RECENT};
 use shuffle::Shuffle;
 use std::{
     cell::RefCell,
@@ -37,12 +38,18 @@ thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 
 type FolderScan = mpsc::Receiver<std::io::Result<Vec<PathBuf>>>;
 
+struct PendingFolder {
+    path: PathBuf,
+    result: FolderScan,
+    append: bool,
+}
+
 struct App {
     browser: Browser,
     search: Handle,
     preferences: Preferences,
     active_folder: Option<PathBuf>,
-    scanning: Option<(PathBuf, FolderScan)>,
+    scanning: Option<PendingFolder>,
     folder_epoch: u64,
     files: Vec<PathBuf>,
     index: usize,
@@ -69,7 +76,7 @@ struct App {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Action { Open, Settings, Previous, Play, Next, Interval, Display, Fullscreen, Grid, Sort, PageBack, PageNext, Thumb(usize) }
+enum Action { Open, Settings, Previous, Play, Next, Interval, Display, Fullscreen, Grid, Sort, GroupFolders, PageBack, PageNext, Thumb(usize) }
 
 impl App {
     fn new(preferences: Preferences) -> Self {
@@ -92,6 +99,10 @@ impl App {
     fn reset_timer(&mut self) { self.deadline = Instant::now() + Duration::from_secs(self.interval); }
 
     fn set_folder(&mut self, path: PathBuf) {
+        self.scan_folder(path, false);
+    }
+
+    fn scan_folder(&mut self, path: PathBuf, append: bool) {
         self.scanning = None;
         let path = match std::path::absolute(path) {
             Ok(path) => path,
@@ -112,30 +123,69 @@ impl App {
         std::thread::spawn(move || {
             let _ = send.send(photos::folder(&scan_path, subfolders));
         });
-        self.scanning = Some((path, receive));
+        self.scanning = Some(PendingFolder { path, result: receive, append });
     }
 
     fn poll_folder(&mut self) -> bool {
-        let Some((_, receive)) = &self.scanning else { return false; };
-        let result = match receive.try_recv() {
+        let Some(scan) = &self.scanning else { return false; };
+        let result = match scan.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => {
                 Err(std::io::Error::other("Folder scan stopped"))
             }
         };
-        let (path, _) = self.scanning.take().unwrap();
+        let PendingFolder { path, append, .. } = self.scanning.take().unwrap();
         match result {
             Ok(files) => {
                 let empty = files.is_empty();
-                self.open_photos(files, Some(path.clone()));
+                if append && !self.files.is_empty() {
+                    self.append_photos(files);
+                } else {
+                    self.open_photos(files, Some(path.clone()));
+                }
                 self.preferences.remember(path);
                 if empty { self.status = "This folder has no JPEG, PNG, or BMP photos.".into(); }
-                self.save_preferences();
+                self.save_session();
             }
             Err(error) => self.status = format!("Could not open folder: {error}"),
         }
         true
+    }
+
+    fn append_photos(&mut self, files: Vec<PathBuf>) {
+        let mut known: HashSet<_> = self.files.iter().cloned().collect();
+        let before = self.files.len();
+        self.files.extend(files.into_iter().filter(|file| known.insert(file.clone())));
+        self.status.clear();
+        if self.files.len() == before {
+            self.status = "No new photos to add.".into();
+        } else {
+            self.active_folder = None;
+            if self.browser.grid { self.browser.rebuild(&self.files); }
+            if self.shuffle.is_some() { self.reset_shuffle(); }
+        }
+        if self.shown.is_none() { self.request(); } else { self.refresh_thumbs(); }
+    }
+
+    fn move_slide(&mut self, direction: isize) {
+        if self.loading || self.scanning.is_some() { return; }
+        let Some(current) = self.shown else { return; };
+        let Some(target) = current.checked_add_signed(direction).filter(|&index| index < self.files.len()) else { return; };
+        self.files.swap(current, target);
+        let current_failed = self.failed.remove(&current);
+        let target_failed = self.failed.remove(&target);
+        if current_failed { self.failed.insert(target); }
+        if target_failed { self.failed.insert(current); }
+        self.index = target;
+        self.shown = Some(target);
+        self.active_folder = None;
+        self.browser.strip = None;
+        self.thumbs.clear();
+        if self.browser.grid { self.browser.rebuild(&self.files); }
+        if self.shuffle.is_some() { self.reset_shuffle(); }
+        self.reset_timer();
+        self.refresh_thumbs();
     }
 
     fn open_photos(&mut self, files: Vec<PathBuf>, folder: Option<PathBuf>) {
@@ -158,7 +208,7 @@ impl App {
         self.request();
     }
 
-    fn open_drop(&mut self, paths: Vec<PathBuf>) {
+    fn open_drop(&mut self, paths: Vec<PathBuf>) -> bool {
         let mut folder = None;
         let mut photos = Vec::new();
         let mut seen = HashSet::new();
@@ -171,10 +221,44 @@ impl App {
         }
         if !photos.is_empty() {
             self.open_photos(photos, None);
+            return true;
         } else if let Some(folder) = folder {
             self.set_folder(folder);
         } else {
             self.status = "Drop a folder or JPEG, PNG, or BMP photos.".into();
+        }
+        false
+    }
+
+    fn save_session(&mut self) {
+        self.preferences.session = Some(if let Some(folder) = &self.active_folder {
+            Session::Folder(folder.clone())
+        } else if self.files.is_empty() {
+            Session::Empty
+        } else {
+            Session::Photos(self.files.clone())
+        });
+        self.save_preferences();
+    }
+
+    fn restore_session(&mut self, override_folder: Option<PathBuf>) {
+        if let Some(path) = override_folder {
+            self.set_folder(path);
+            return;
+        }
+        match self.preferences.session.take() {
+            Some(Session::Folder(path)) => {
+                self.preferences.session = Some(Session::Folder(path.clone()));
+                self.set_folder(path);
+            }
+            Some(Session::Photos(files)) => {
+                self.preferences.session = Some(Session::Photos(files.clone()));
+                self.open_photos(files, None);
+            }
+            Some(Session::Empty) => self.preferences.session = Some(Session::Empty),
+            None => {
+                if let Some(path) = self.preferences.recent.first().cloned() { self.set_folder(path); }
+            }
         }
     }
 
@@ -350,15 +434,17 @@ impl Layout {
         if app.browser.grid && !full {
             let mut controls = vec![
                 (Action::Grid, Rect::new(d(10), d(8), d(120), d(34))),
+                (Action::GroupFolders, Rect::new(d(270), d(8), d(126), d(34))),
                 (Action::Sort, Rect::new(w - d(180), d(8), d(170), d(34))),
                 (Action::PageBack, Rect::new(d(10), h - d(44), d(110), d(34))),
                 (Action::PageNext, Rect::new(w - d(120), h - d(44), d(110), d(34))),
             ];
             let tile_width = (w - d(44)) / 4;
-            let tile_height = (h - d(110)) / 2;
+            let heading = if app.browser.group_by_folder { d(26) } else { 0 };
+            let tile_height = (h - d(110) - heading) / 2;
             for (slot, &index) in app.browser.visible().iter().enumerate() {
                 let x = d(10) + (slot % 4) as i32 * (tile_width + d(8));
-                let y = d(54) + (slot / 4) as i32 * (tile_height + d(8));
+                let y = d(54) + heading + (slot / 4) as i32 * (tile_height + d(8));
                 controls.push((Action::Thumb(index), Rect::new(x, y, tile_width, tile_height)));
             }
             return Self {
@@ -488,7 +574,14 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     SetStretchBltMode(dc, 3);
     fill(dc, area, BACK);
     if app.browser.grid {
-        if app.browser.results.is_empty() { label(dc, layout.canvas, "No matching photos", MUTED); }
+        if app.browser.results.is_empty() {
+            label(dc, layout.canvas, "No matching photos", MUTED);
+        } else if app.browser.group_by_folder {
+            if let Some(folder) = app.browser.visible().first().and_then(|&index| app.files[index].parent()) {
+                let heading = Rect::new(d(10), d(51), area.width() - d(20), d(26));
+                label(dc, heading, &folder.to_string_lossy(), TEXT);
+            }
+        }
     } else if let Some(photo) = &app.frame {
         let viewport = layout.canvas;
         if viewport.width() > 0 && viewport.height() > 0 {
@@ -536,8 +629,8 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
             continue;
         }
         let disabled = match action {
-            Action::PageBack => app.browser.offset == 0,
-            Action::PageNext => app.browser.offset + PAGE >= app.browser.results.len(),
+            Action::PageBack => app.browser.page_index == 0,
+            Action::PageNext => app.browser.page_index + 1 >= app.browser.page_count(),
             Action::Previous => !app.can_step(-1),
             Action::Next => !app.can_step(1),
             Action::Play => app.files.len() < 2,
@@ -550,6 +643,7 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
         let caption = match action {
             Action::Grid => if app.browser.grid { "Back to viewer" } else { "Grid" }.to_owned(),
             Action::Sort => if app.browser.by_date { "Sort: Date modified" } else { "Sort: Name" }.to_owned(),
+            Action::GroupFolders => if app.browser.group_by_folder { "Folders: On" } else { "Group by folder" }.to_owned(),
             Action::PageBack => "Previous page".to_owned(),
             Action::PageNext => "Next page".to_owned(),
             Action::Open => "Open folder".to_owned(),
@@ -569,7 +663,7 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     if !app.fullscreen() || app.overlay() {
         let index = app.shown.map_or(0, |index| index + 1);
         let counter = if app.browser.grid {
-            format!("Page {} / {}  |  {} photos", app.browser.offset / PAGE + 1, app.browser.results.len().div_ceil(PAGE).max(1), app.browser.results.len())
+            format!("Page {} / {}  |  {} photos", app.browser.page_index + 1, app.browser.page_count(), app.browser.results.len())
         } else {
             format!("{index} / {}", app.files.len())
         };
@@ -667,14 +761,72 @@ unsafe fn fullscreen(window: Handle) {
     SetWindowPos(window, null_mut(), bounds.left, bounds.top, bounds.width(), bounds.height(), 0x60);
 }
 
+unsafe fn playlist_dialog(window: Handle, save: bool) {
+    // Snapshot before opening the modal dialog, which can dispatch window messages.
+    let files = if save {
+        APP.with(|state| state.borrow().as_ref().unwrap().files.clone())
+    } else {
+        Vec::new()
+    };
+    let filter = wide("Slideshow playlists (*.apsv)\0*.apsv\0");
+    let extension = wide("apsv");
+    let title = wide(if save { "Save slideshow playlist" } else { "Open slideshow playlist" });
+    let mut path = vec![0u16; 32_768];
+    let mut dialog: OpenFileName = zeroed();
+    dialog.size = size_of::<OpenFileName>() as u32;
+    dialog.owner = window;
+    dialog.filter = filter.as_ptr();
+    dialog.filter_index = 1;
+    dialog.file = path.as_mut_ptr();
+    dialog.max_file = path.len() as u32;
+    dialog.title = title.as_ptr();
+    dialog.flags = 0x0008_080c | if save { 0x2 } else { 0x1000 };
+    dialog.default_extension = extension.as_ptr();
+    let chosen = if save { GetSaveFileNameW(&mut dialog) } else { GetOpenFileNameW(&mut dialog) };
+    if chosen == 0 {
+        let error = CommDlgExtendedError();
+        if error != 0 {
+            APP.with(|state| state.borrow_mut().as_mut().unwrap().status =
+                format!("Could not open playlist dialog (error {error:#x})."));
+        }
+        return;
+    }
+    let end = path.iter().position(|&unit| unit == 0).unwrap_or(path.len());
+    let path = PathBuf::from(OsString::from_wide(&path[..end]));
+    let result = if save {
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("apsv")) {
+            playlist::save(&path, &files).map(|()| None)
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Use the .apsv extension"))
+        }
+    } else {
+        playlist::load(&path).map(Some)
+    };
+    APP.with(|state| {
+        let mut state = state.borrow_mut();
+        let app = state.as_mut().unwrap();
+        match result {
+            Ok(Some(files)) => {
+                app.open_photos(files, None);
+                app.save_session();
+            }
+            Ok(None) => app.status = "Playlist saved.".into(),
+            Err(error) => app.status = format!("Could not {} playlist: {error}", if save { "save" } else { "open" }),
+        }
+    });
+}
+
 unsafe fn settings(window: Handle, action: Action) {
-    let (interval, looping, shuffled, subfolders, has_slideshow, recent, mut point) = APP.with(|state| {
+    let (interval, looping, shuffled, subfolders, has_slideshow, can_save, can_move, recent, mut point) = APP.with(|state| {
         let state = state.borrow();
         let app = state.as_ref().unwrap();
         let layout = Layout::new(client(window), dpi(window), app);
         let bounds = layout.controls.iter().find(|(item, _)| *item == action)
             .map(|(_, bounds)| *bounds).unwrap_or_default();
-        (app.interval, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(), app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
+        (app.interval, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(),
+            !app.files.is_empty() && app.scanning.is_none(),
+            app.shown.filter(|_| !app.loading && app.scanning.is_none()).map(|index| (index > 0, index + 1 < app.files.len())),
+            app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
     });
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
@@ -688,6 +840,13 @@ unsafe fn settings(window: Handle, action: Action) {
         AppendMenuW(menu, if shuffled { 8 } else { 0 }, 6, wide("Shuffle slideshow").as_ptr());
         AppendMenuW(menu, if subfolders { 8 } else { 0 }, 7, wide("Include subfolders").as_ptr());
         AppendMenuW(menu, if has_slideshow { 0 } else { 1 }, 9, wide("Clear slideshow").as_ptr());
+        AppendMenuW(menu, 0x800, 0, null());
+        AppendMenuW(menu, 0, 20, wide("Add folders...").as_ptr());
+        AppendMenuW(menu, 0, 21, wide("Open playlist...").as_ptr());
+        AppendMenuW(menu, if can_save { 0 } else { 1 }, 22, wide("Save playlist as...").as_ptr());
+        let (earlier, later) = can_move.unwrap_or_default();
+        AppendMenuW(menu, if earlier { 0 } else { 1 }, 23, wide("Move current slide earlier").as_ptr());
+        AppendMenuW(menu, if later { 0 } else { 1 }, 24, wide("Move current slide later").as_ptr());
         if !recent.is_empty() {
             AppendMenuW(menu, 0x800, 0, null());
             AppendMenuW(menu, 0x02, 0, wide("Recent folders").as_ptr());
@@ -701,6 +860,16 @@ unsafe fn settings(window: Handle, action: Action) {
     ClientToScreen(window, &mut point);
     let command = TrackPopupMenu(menu, 0x180, point.x, point.y, 0, window, null());
     DestroyMenu(menu);
+    if command == 20 {
+        if let Some(path) = choose_folder(window) {
+            APP.with(|state| state.borrow_mut().as_mut().unwrap().scan_folder(path, true));
+        }
+        return;
+    }
+    if command == 21 || command == 22 {
+        playlist_dialog(window, command == 22);
+        return;
+    }
     APP.with(|state| {
         let mut state = state.borrow_mut();
         let app = state.as_mut().unwrap();
@@ -719,13 +888,23 @@ unsafe fn settings(window: Handle, action: Action) {
             }
             7 => {
                 app.preferences.subfolders = !app.preferences.subfolders;
-                let path = app.scanning.as_ref().map(|(path, _)| path.clone())
-                    .or_else(|| app.active_folder.clone());
-                if let Some(path) = path { app.set_folder(path); }
+                let pending = app.scanning.as_ref().map(|scan| (scan.path.clone(), scan.append))
+                    .or_else(|| app.active_folder.clone().map(|path| (path, false)));
+                if let Some((path, append)) = pending { app.scan_folder(path, append); }
             }
-            8 => app.preferences.recent.clear(),
+            23 | 24 => {
+                app.move_slide(if command == 23 { -1 } else { 1 });
+                app.save_session();
+                return;
+            }
+            8 => {
+                app.preferences.recent.clear();
+                // Keep the slideshow open, but stop remembering its folder or photos.
+                app.preferences.session = Some(Session::Empty);
+            }
             9 => {
                 app.open_photos(Vec::new(), None);
+                app.save_session();
                 return;
             }
             id if (10..10 + MAX_RECENT as u32).contains(&id) => {
@@ -839,9 +1018,12 @@ unsafe fn activate(window: Handle, action: Action) {
                     }
                     app.refresh_thumbs();
                 }
-                Action::Sort | Action::PageBack | Action::PageNext if app.browser.grid => {
+                Action::Sort | Action::GroupFolders | Action::PageBack | Action::PageNext if app.browser.grid => {
                     if action == Action::Sort {
                         app.browser.by_date = !app.browser.by_date;
+                        app.browser.rebuild(&app.files);
+                    } else if action == Action::GroupFolders {
+                        app.browser.group_by_folder = !app.browser.group_by_folder;
                         app.browser.rebuild(&app.files);
                     } else {
                         app.browser.page(if action == Action::PageBack { -1 } else { 1 });
@@ -1023,7 +1205,7 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
             let paths = dropped_paths(wp as Handle);
             APP.with(|state| {
                 if let Some(app) = state.borrow_mut().as_mut() {
-                    app.open_drop(paths);
+                    if app.open_drop(paths) { app.save_session(); }
                 }
             });
             InvalidateRect(window, null(), 0);
@@ -1033,7 +1215,7 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
             let edit = APP.with(|state| state.borrow().as_ref().map_or(null_mut(), |app| app.search));
             if !edit.is_null() {
                 let d = |n| n * (wp as u16 as i32) / 96;
-                SetWindowPos(edit, null_mut(), d(144), d(9), d(240), d(32), 0x14);
+                SetWindowPos(edit, null_mut(), d(144), d(9), d(118), d(32), 0x14);
             }
             let full = APP.with(|state| state.try_borrow().ok().and_then(|s| s.as_ref().map(App::fullscreen)).unwrap_or(false));
             if !full {
@@ -1069,16 +1251,12 @@ fn main() {
                 wide("Another Photo Slideshow Viewer").as_ptr(), 0x10);
         } else {
             let mut app = App::new(Preferences::load());
-            let initial = std::env::args_os().nth(1).map(PathBuf::from)
-                .or_else(|| app.preferences.recent.first().cloned());
-            if let Some(path) = initial {
-                app.set_folder(path);
-            }
+            app.restore_session(std::env::args_os().nth(1).map(PathBuf::from));
             APP.with(|state| *state.borrow_mut() = Some(app));
             let screen_dpi = dpi(window);
             let d = |n| n * screen_dpi / 96;
             let search = CreateWindowExW(0x200, wide("EDIT").as_ptr(), null(),
-                0x40010080, d(144), d(9), d(240), d(32), window, 101usize as Handle, instance, null_mut());
+                0x40010080, d(144), d(9), d(118), d(32), window, 101usize as Handle, instance, null_mut());
             if !search.is_null() {
                 SendMessageW(search, 0x1501, 1, wide("Search filenames").as_ptr() as isize);
                 SendMessageW(search, 0x00c5, 1023, 0);
@@ -1185,6 +1363,35 @@ mod playback_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!app.loading, "Photo worker did not finish");
+    }
+
+    #[test]
+    fn combining_folders_and_reordering_preserves_the_current_slide() {
+        let mut app = App::new(Preferences::default());
+        let first = PathBuf::from(r"C:\One\first.jpg");
+        let second = PathBuf::from(r"C:\Two\second.jpg");
+        app.files = vec![first.clone()];
+        app.shown = Some(0);
+        app.append_photos(vec![first.clone(), second.clone()]);
+        assert_eq!(app.files, [first.clone(), second.clone()]);
+        app.move_slide(1);
+        assert_eq!(app.files, [second, first]);
+        assert_eq!(app.shown, Some(1));
+        app.move_slide(1);
+        assert_eq!(app.shown, Some(1));
+    }
+
+    #[test]
+    fn startup_restores_combined_slides_instead_of_the_most_recent_folder() {
+        let slides = vec![PathBuf::from(r"C:\One\first.jpg"), PathBuf::from(r"C:\Two\second.png")];
+        let mut prefs = Preferences::default();
+        prefs.remember(PathBuf::from(r"C:\Two"));
+        prefs.session = Some(Session::Photos(slides.clone()));
+        let mut app = App::new(prefs);
+        app.restore_session(None);
+        assert_eq!(app.files, slides);
+        assert!(app.scanning.is_none());
+        assert!(!app.playing);
     }
 
     #[test]

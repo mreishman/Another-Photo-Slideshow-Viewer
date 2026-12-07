@@ -7,7 +7,9 @@ pub struct Browser {
     pub grid: bool,
     pub by_date: bool,
     pub query: String,
-    pub offset: usize,
+    pub page_index: usize,
+    pub group_by_folder: bool,
+    page_starts: Vec<usize>,
     pub strip: Option<usize>,
     pub results: Vec<usize>,
     order: Vec<usize>,
@@ -42,6 +44,10 @@ impl Browser {
             self.order
                 .sort_by_cached_key(|&index| (filename(&files[index]), index));
         }
+        if self.group_by_folder {
+            self.order
+                .sort_by(|&left, &right| files[left].parent().cmp(&files[right].parent()));
+        }
         self.filter(files);
     }
 
@@ -53,25 +59,71 @@ impl Browser {
             .copied()
             .filter(|&index| query.is_empty() || filename(&files[index]).contains(&query))
             .collect();
-        self.offset = 0;
+        self.page_index = 0;
+        self.page_starts.clear();
+        let mut start = 0;
+        for (position, &index) in self.results.iter().enumerate() {
+            if position == 0
+                || position - start == PAGE
+                || (self.group_by_folder
+                    && files[index].parent() != files[self.results[start]].parent())
+            {
+                self.page_starts.push(position);
+                start = position;
+            }
+        }
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.page_starts.len().max(1)
     }
 
     pub fn page(&mut self, direction: isize) {
-        let limit = self.results.len().saturating_sub(1) / PAGE * PAGE;
-        self.offset = self
-            .offset
-            .saturating_add_signed(direction * PAGE as isize)
-            .min(limit);
+        self.page_index = self
+            .page_index
+            .saturating_add_signed(direction)
+            .min(self.page_count() - 1);
     }
 
     pub fn visible(&self) -> &[usize] {
-        &self.results[self.offset..(self.offset + PAGE).min(self.results.len())]
+        let Some(&start) = self.page_starts.get(self.page_index) else {
+            return &[];
+        };
+        let end = self
+            .page_starts
+            .get(self.page_index + 1)
+            .copied()
+            .unwrap_or(self.results.len());
+        &self.results[start..end]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_by_parent_path_and_keeps_name_sort_within_each_folder() {
+        let files = [
+            r"A:\Trip\lake2.jpg",
+            r"B:\Trip\lake1.jpg",
+            r"A:\Trip\lake1.jpg",
+            r"A:\Trip\mountain.jpg",
+        ]
+        .map(PathBuf::from);
+        let mut browser = Browser {
+            group_by_folder: true,
+            ..Browser::default()
+        };
+        browser.rebuild(&files);
+        assert_eq!(browser.visible(), &[2, 0, 3]);
+        browser.page(1);
+        assert_eq!(browser.visible(), &[1]);
+        browser.query = "lake".into();
+        browser.filter(&files);
+        assert_eq!(browser.visible(), &[2, 0]);
+        assert_eq!(browser.page_count(), 2);
+    }
 
     #[test]
     fn filters_case_insensitively_and_pages_through_every_match() {
@@ -91,6 +143,6 @@ mod tests {
         browser.page(1);
         assert_eq!(browser.visible(), &[1, 0]);
         browser.page(-1);
-        assert_eq!(browser.offset, 0);
+        assert_eq!(browser.page_index, 0);
     }
 }

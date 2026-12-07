@@ -9,7 +9,14 @@ use std::{
 
 pub const MAX_RECENT: usize = 5;
 
+pub enum Session {
+    Empty,
+    Folder(PathBuf),
+    Photos(Vec<PathBuf>),
+}
+
 pub struct Preferences {
+    pub session: Option<Session>,
     pub interval: u64,
     pub looping: bool,
     pub shuffled: bool,
@@ -20,6 +27,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            session: None,
             interval: 5,
             looping: true,
             shuffled: false,
@@ -58,6 +66,24 @@ impl Preferences {
                 "loop" => prefs.looping = value.parse().unwrap_or(prefs.looping),
                 "shuffle" => prefs.shuffled = value.parse().unwrap_or(prefs.shuffled),
                 "subfolders" => prefs.subfolders = value.parse().unwrap_or(prefs.subfolders),
+                "session" => {
+                    prefs.session = match value {
+                        "empty" => Some(Session::Empty),
+                        "photos" => Some(Session::Photos(Vec::new())),
+                        _ => decode_path(value)
+                            .filter(|path| path.is_absolute())
+                            .map(Session::Folder),
+                    };
+                }
+                "photo" => {
+                    if let (Some(Session::Photos(files)), Some(path)) =
+                        (&mut prefs.session, decode_path(value))
+                    {
+                        if path.is_absolute() && crate::photos::supported_path(&path) {
+                            files.push(path);
+                        }
+                    }
+                }
                 "folder" if prefs.recent.len() < MAX_RECENT => {
                     if let Some(path) = decode_path(value) {
                         if path.is_absolute() && !prefs.recent.contains(&path) {
@@ -95,11 +121,18 @@ impl Preferences {
                 self.interval, self.looping, self.shuffled, self.subfolders
             )?;
             for folder in &self.recent {
-                write!(file, "folder=")?;
-                for unit in folder.as_os_str().encode_wide() {
-                    write!(file, "{unit:04x}")?;
+                write_path(&mut file, "folder", folder)?;
+            }
+            match &self.session {
+                Some(Session::Empty) => writeln!(file, "session=empty")?,
+                Some(Session::Folder(path)) => write_path(&mut file, "session", path)?,
+                Some(Session::Photos(paths)) => {
+                    writeln!(file, "session=photos")?;
+                    for path in paths {
+                        write_path(&mut file, "photo", &std::path::absolute(path)?)?;
+                    }
                 }
-                writeln!(file)?;
+                None => {}
             }
             drop(file);
             fs::rename(&temp, path)
@@ -111,7 +144,15 @@ impl Preferences {
     }
 }
 
-fn decode_path(text: &str) -> Option<PathBuf> {
+fn write_path(writer: &mut impl Write, key: &str, path: &Path) -> io::Result<()> {
+    write!(writer, "{key}=")?;
+    for unit in path.as_os_str().encode_wide() {
+        write!(writer, "{unit:04x}")?;
+    }
+    writeln!(writer)
+}
+
+pub(crate) fn decode_path(text: &str) -> Option<PathBuf> {
     if text.is_empty() || !text.is_ascii() || text.len() % 4 != 0 {
         return None;
     }
@@ -147,6 +188,11 @@ mod tests {
         let latest = PathBuf::from(r"C:\Photos\旅行 & Friends");
         prefs.remember(latest.clone());
         prefs.remember(latest.clone());
+        let slides = vec![
+            PathBuf::from(r"C:\One\first.jpg"),
+            PathBuf::from(r"C:\Two\second.png"),
+        ];
+        prefs.session = Some(Session::Photos(slides.clone()));
         prefs.interval = 10;
         prefs.looping = false;
         prefs.shuffled = true;
@@ -158,6 +204,12 @@ mod tests {
         assert_eq!(restored.recent.len(), MAX_RECENT);
         assert_eq!(restored.recent[0], latest);
         assert_eq!(restored.interval, 10);
+        assert!(matches!(restored.session, Some(Session::Photos(paths)) if paths == slides));
+        prefs.session = Some(Session::Empty);
+        prefs.save_to(&dir.join("preferences.txt")).unwrap();
+        let cleared = Preferences::parse(&fs::read_to_string(dir.join("preferences.txt")).unwrap());
+        assert!(matches!(cleared.session, Some(Session::Empty)));
+        assert_eq!(cleared.recent, prefs.recent);
         assert!(restored.shuffled && restored.subfolders && !restored.looping);
         fs::remove_dir_all(dir).unwrap();
     }

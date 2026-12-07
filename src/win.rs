@@ -165,3 +165,37 @@ extern "system" {
     pub fn DwmSetWindowAttribute(w: Handle, attr: u32, value: *const c_void, size: u32) -> i32;
 }
 
+
+#[repr(C)]
+pub struct OpenFileName {
+    pub size: u32,
+    pub owner: Handle,
+    pub instance: Handle,
+    pub filter: *const u16,
+    pub custom_filter: *mut u16,
+    pub max_custom_filter: u32,
+    pub filter_index: u32,
+    pub file: *mut u16,
+    pub max_file: u32,
+    pub file_title: *mut u16,
+    pub max_file_title: u32,
+    pub initial_dir: *const u16,
+    pub title: *const u16,
+    pub flags: u32,
+    pub file_offset: u16,
+    pub extension_offset: u16,
+    pub default_extension: *const u16,
+    pub data: isize,
+    pub hook: Handle,
+    pub template: *const u16,
+    pub reserved: Handle,
+    pub reserved_flags: u32,
+    pub flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(options: *mut OpenFileName) -> i32;
+    pub fn GetSaveFileNameW(options: *mut OpenFileName) -> i32;
+    pub fn CommDlgExtendedError() -> u32;
+}

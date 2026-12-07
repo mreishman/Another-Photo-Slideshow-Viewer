@@ -46,8 +46,9 @@ the viewer opens the selected photos. Photo drops do not change recent folders.
 
 Settings lists the last
 five folders and offers **Include subfolders**, which is off by default.
-The viewer restores the last folder at startup unless you pass a folder on the
-command line. Slide interval, looping, shuffle, and subfolder preferences are
+The viewer restores the last slideshow at startup unless you pass a folder on
+the command line. Combined folders, dropped photos, and playlists restore from
+their saved photo paths in slide order. A single opened folder is scanned again. Slide interval, looping, shuffle, and subfolder preferences are
 saved for the current Windows user.
 
 Unreadable photos are skipped during playback and manual navigation. The
@@ -60,13 +61,24 @@ Drag the scrollbar under the thumbnail strip to browse without changing the
 current photo. Choose **Grid** or press **G** to open the thumbnail grid.
 Search by filename, sort by name or newest modification date, and browse pages
 with the mouse wheel or the page buttons. Selecting a photo starts the slideshow
-from it. Grid filters and sorting only affect the grid.
+from it. Choose **Group by folder** to browse one folder at a time. Each page shows the folder path. Grid filters, sorting, and grouping only affect the grid.
 
 Use **Settings → Clear slideshow** to close the current photos and stop playback.
 You can still reopen a recent folder, and the original files stay in place.
 
 Use **Settings → Clear recent folders** to erase the saved folder history
 while keeping the current slideshow open.
+
+## Saved slideshows
+
+Use **Settings → Add folders** to append a folder's photos. Repeat to combine
+several folders. **Include subfolders** applies to folders you add.
+
+Use **Move current slide earlier** or **Move current slide later** in Settings to
+reorder the current slide. Turn off Shuffle to play slides in playlist order.
+Use **Save playlist as** to name and save an .apsv playlist, and **Open playlist**
+to load it later. Playlists store absolute file paths in slide order. Photos
+remain in their original locations, and moved or missing files are skipped.
 
 ## Viewing controls
 
