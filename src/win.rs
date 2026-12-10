@@ -47,6 +47,12 @@ pub struct Monitor {
 }
 
 #[repr(C)]
+pub struct NamedMonitor {
+    pub monitor: Monitor,
+    pub device: [u16; 32],
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub length: u32, pub flags: u32, pub show: u32, pub min: Point,
@@ -111,6 +117,13 @@ extern "system" {
     pub fn SetWindowPlacement(w: Handle, placement: *const Placement) -> i32;
     pub fn SetWindowPos(w: Handle, insert: Handle, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
     pub fn MonitorFromWindow(w: Handle, flags: u32) -> Handle;
+    pub fn EnumDisplayMonitors(dc: Handle, clip: *const Rect,
+        callback: unsafe extern "system" fn(Handle, Handle, *const Rect, isize) -> i32, data: isize) -> i32;
+    pub fn DialogBoxIndirectParamW(instance: Handle, template: *const u32,
+        parent: Handle, proc: Proc, data: isize) -> isize;
+    pub fn EndDialog(dialog: Handle, result: isize) -> i32;
+    pub fn SetDlgItemInt(dialog: Handle, id: i32, value: u32, signed: i32) -> i32;
+    pub fn GetDlgItemInt(dialog: Handle, id: i32, translated: *mut i32, signed: i32) -> u32;
     pub fn GetMonitorInfoW(monitor: Handle, info: *mut Monitor) -> i32;
     pub fn SetProcessDpiAwarenessContext(context: Handle) -> i32;
     pub fn GetDpiForWindow(w: Handle) -> u32;
@@ -136,6 +149,7 @@ extern "system" {
     pub fn BitBlt(dst: Handle, x: i32, y: i32, w: i32, h: i32, src: Handle, sx: i32, sy: i32, op: u32) -> i32;
     pub fn StretchDIBits(dc: Handle, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32,
         sw: i32, sh: i32, bits: *const c_void, header: *const Bitmap, usage: u32, op: u32) -> i32;
+    pub fn SetBrushOrgEx(dc: Handle, x: i32, y: i32, previous: *mut Point) -> i32;
     pub fn SetStretchBltMode(dc: Handle, mode: i32) -> i32;
     pub fn SetBkMode(dc: Handle, mode: i32) -> i32;
     pub fn SetTextColor(dc: Handle, color: u32) -> u32;
@@ -198,4 +212,10 @@ extern "system" {
     pub fn GetOpenFileNameW(options: *mut OpenFileName) -> i32;
     pub fn GetSaveFileNameW(options: *mut OpenFileName) -> i32;
     pub fn CommDlgExtendedError() -> u32;
+}
+
+#[link(name = "msimg32")]
+extern "system" {
+    pub fn AlphaBlend(dst: Handle, x: i32, y: i32, w: i32, h: i32,
+        src: Handle, sx: i32, sy: i32, sw: i32, sh: i32, blend: u32) -> i32;
 }

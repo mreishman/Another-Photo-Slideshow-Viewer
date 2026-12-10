@@ -1,4 +1,4 @@
-use crate::INTERVALS;
+pub const MAX_INTERVAL: u64 = 3600;
 use std::{
     ffi::OsString,
     fs,
@@ -18,6 +18,8 @@ pub enum Session {
 pub struct Preferences {
     pub session: Option<Session>,
     pub interval: u64,
+    pub crossfade: bool,
+    pub smooth_scaling: bool,
     pub looping: bool,
     pub shuffled: bool,
     pub subfolders: bool,
@@ -29,6 +31,8 @@ impl Default for Preferences {
         Self {
             session: None,
             interval: 5,
+            crossfade: false,
+            smooth_scaling: false,
             looping: true,
             shuffled: false,
             subfolders: false,
@@ -58,11 +62,13 @@ impl Preferences {
             match key {
                 "interval" => {
                     if let Ok(interval) = value.parse() {
-                        if INTERVALS.contains(&interval) {
+                        if (1..=MAX_INTERVAL).contains(&interval) {
                             prefs.interval = interval;
                         }
                     }
                 }
+                "crossfade" => prefs.crossfade = value.parse().unwrap_or(prefs.crossfade),
+                "smooth_scaling" => prefs.smooth_scaling = value.parse().unwrap_or(prefs.smooth_scaling),
                 "loop" => prefs.looping = value.parse().unwrap_or(prefs.looping),
                 "shuffle" => prefs.shuffled = value.parse().unwrap_or(prefs.shuffled),
                 "subfolders" => prefs.subfolders = value.parse().unwrap_or(prefs.subfolders),
@@ -117,8 +123,8 @@ impl Preferences {
             let mut file = fs::File::create(&temp)?;
             writeln!(
                 file,
-                "interval={}\nloop={}\nshuffle={}\nsubfolders={}",
-                self.interval, self.looping, self.shuffled, self.subfolders
+                "interval={}\nloop={}\nshuffle={}\nsubfolders={}\ncrossfade={}\nsmooth_scaling={}",
+                self.interval, self.looping, self.shuffled, self.subfolders, self.crossfade, self.smooth_scaling
             )?;
             for folder in &self.recent {
                 write_path(&mut file, "folder", folder)?;
@@ -193,7 +199,9 @@ mod tests {
             PathBuf::from(r"C:\Two\second.png"),
         ];
         prefs.session = Some(Session::Photos(slides.clone()));
-        prefs.interval = 10;
+        prefs.interval = 17;
+        prefs.crossfade = true;
+        prefs.smooth_scaling = true;
         prefs.looping = false;
         prefs.shuffled = true;
         prefs.subfolders = true;
@@ -203,7 +211,9 @@ mod tests {
         assert_eq!(restored.recent, prefs.recent);
         assert_eq!(restored.recent.len(), MAX_RECENT);
         assert_eq!(restored.recent[0], latest);
-        assert_eq!(restored.interval, 10);
+        assert_eq!(restored.interval, 17);
+        assert!(restored.crossfade && restored.smooth_scaling);
+        assert_eq!(Preferences::parse("interval=3601").interval, 5);
         assert!(matches!(restored.session, Some(Session::Photos(paths)) if paths == slides));
         prefs.session = Some(Session::Empty);
         prefs.save_to(&dir.join("preferences.txt")).unwrap();
