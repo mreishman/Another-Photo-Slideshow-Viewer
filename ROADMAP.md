@@ -27,12 +27,12 @@
 - Reorder playlist slides while keeping the original photos in place.
 - Add an optional folder grouping to the thumbnail grid.
 
-## 0.8.0 — Smoother fullscreen playback
+## 0.8.0 — Smoother fullscreen playback (implemented)
 
-- Add optional crossfades and custom slide durations.
+- Add optional fullscreen playback crossfades and a custom slideshow interval.
 - Add a fullscreen monitor picker.
 - Replace the toolbar's **Open folder** button with a dropdown. Offer **Open folder** to replace the slideshow and **Add folders** to append photos, and move **Add folders** out of Settings.
-- Offer selectable upscaling filters for photos enlarged by the viewer, such as nearest-neighbor, bilinear, and bicubic.
+- Offer nearest-neighbor and smooth (Windows halftone) photo scaling.
 - Keep manual keyboard navigation immediate when transitions are enabled.
 
 ## 0.9.0 — Release polish

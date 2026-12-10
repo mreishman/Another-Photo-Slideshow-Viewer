@@ -1,6 +1,6 @@
 # Another Photo Slideshow Viewer
 
-Another Photo Slideshow Viewer is a native Windows photo slideshow viewer for JPEG, PNG, and BMP. The windowed view has a dark photo canvas, a five-photo strip, and a playback bar. Fullscreen uses the current monitor and reveals playback controls on pointer movement or keyboard navigation.
+Another Photo Slideshow Viewer is a native Windows photo slideshow viewer for JPEG, PNG, and BMP. The windowed view has a dark photo canvas, a five-photo strip, and a playback bar. Fullscreen uses the selected monitor or the current monitor by default and reveals playback controls on pointer movement or keyboard navigation.
 
 ## Build and run
 
@@ -22,7 +22,8 @@ Use `cargo build --release` to produce `target\release\another-photo-slideshow-v
 
 | Input | Action |
 |---|---|
-| Open folder or Ctrl+O | Open a folder in filename order |
+| Open folder dropdown | Open a replacement folder or append photos to the current slideshow |
+| Ctrl+O | Open a replacement folder |
 | Left or Right | Previous or next photo |
 | Space | Play or pause |
 | Click a thumbnail | Jump to that photo |
@@ -71,7 +72,7 @@ while keeping the current slideshow open.
 
 ## Saved slideshows
 
-Use **Settings → Add folders** to append a folder's photos. Repeat to combine
+Use **Add folders** in the **Open folder** dropdown to append a folder's photos. Repeat to combine
 several folders. **Include subfolders** applies to folders you add.
 
 Use **Move current slide earlier** or **Move current slide later** in Settings to
@@ -89,6 +90,16 @@ per screen pixel, and Stretch covers the canvas without preserving proportions.
 
 Use the mouse wheel or **+** and **−** to zoom, drag the photo to pan, and
 press **0** to reset. The mode stays selected when the slideshow advances.
+In the display mode menu, choose **Nearest-neighbor scaling** for hard pixel
+edges or **Smooth scaling** for Windows halftone interpolation. Your selection is saved.
+
+Choose **Fullscreen monitor** in Settings to select the display for this session.
+Enable **Fullscreen crossfade** in Settings for a 400 ms transition during
+automatic fullscreen playback. Previous, Next, and thumbnail jumps switch
+as soon as the photo loads. Use **Custom duration** in Settings or the interval
+menu to set the time per photo from 1 to 3,600 seconds. The crossfade setting
+and slide duration are saved.
+
 Move the mouse or press Tab in fullscreen to reveal **Exit fullscreen**,
 or press **Esc** at any time.
 

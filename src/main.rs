@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod browser;
+mod duration_dialog;
 mod photos;
 mod playlist;
 mod preferences;
@@ -32,6 +33,7 @@ const LINE: u32 = 0x403831;
 const TEXT: u32 = 0xf5f3f0;
 const MUTED: u32 = 0xb8aea4;
 const ACCENT: u32 = 0xf5d34f;
+const FADE_TIME: Duration = Duration::from_millis(400);
 const INTERVALS: [u64; 4] = [3, 5, 10, 30];
 
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
@@ -42,6 +44,12 @@ struct PendingFolder {
     path: PathBuf,
     result: FolderScan,
     append: bool,
+}
+
+struct Fade {
+    photo: Arc<Photo>,
+    view: View,
+    started: Instant,
 }
 
 struct App {
@@ -57,6 +65,9 @@ struct App {
     direction: isize,
     frame: Option<Arc<Photo>>,
     view: View,
+    fade: Option<Fade>,
+    automatic_advance: bool,
+    fullscreen_monitor: Handle,
     drag: Option<Point>,
     thumbs: HashMap<usize, Option<Photo>>,
     failed: HashSet<usize>,
@@ -86,6 +97,7 @@ impl App {
         Self {
             browser: Browser::default(), search: null_mut(), preferences, active_folder: None, scanning: None, folder_epoch: 0,
             files: Vec::new(), index: 0, shown: None, direction: 1, frame: None, view: View::default(), drag: None, thumbs: HashMap::new(),
+            fade: None, automatic_advance: false, fullscreen_monitor: null_mut(),
             failed: HashSet::new(), worker: Worker::new(), generation: 0,
             playing: false, loading: false, interval, deadline: Instant::now(),
             status: String::new(), loop_slides, shuffle, placement: None,
@@ -199,6 +211,8 @@ impl App {
         self.shown = None;
         self.direction = 1;
         self.frame = None;
+        self.fade = None;
+        self.automatic_advance = false;
         self.view.reset();
         self.thumbs.clear();
         self.failed.clear();
@@ -339,6 +353,8 @@ impl App {
     }
 
     fn select(&mut self, index: usize) {
+        self.fade = None;
+        self.automatic_advance = false;
         self.index = index;
         self.browser.strip = None;
         self.status.clear();
@@ -362,6 +378,12 @@ impl App {
         }
     }
 
+    fn step_manually(&mut self, direction: isize) {
+        self.fade = None;
+        self.automatic_advance = false;
+        self.step(direction);
+    }
+
     fn toggle(&mut self) {
         if self.scanning.is_some() { return; }
         if self.files.len() > 1 {
@@ -383,6 +405,14 @@ impl App {
                             self.failed.remove(&index);
                             if let Some(shuffle) = &mut self.shuffle { shuffle.accept(index); }
                             self.shown = Some(index);
+                            self.fade = if self.automatic_advance && self.fullscreen()
+                                && self.preferences.crossfade
+                            {
+                                self.frame.clone().map(|photo| Fade {
+                                    photo, view: self.view, started: Instant::now(),
+                                })
+                            } else { None };
+                            self.automatic_advance = false;
                             self.view.reset();
                             self.frame = Some(photo);
                             self.reset_timer();
@@ -390,7 +420,11 @@ impl App {
                         Err(_) => {
                             self.failed.insert(index);
                             if let Some(shuffle) = &mut self.shuffle { shuffle.reject(); }
-                            if !self.step(self.direction) {
+                            let automatic = self.automatic_advance;
+                            if self.step(self.direction) {
+                                self.automatic_advance = automatic;
+                            } else {
+                                self.automatic_advance = false;
                                 self.playing = false;
                                 if let Some(shown) = self.shown { self.index = shown; }
                             }
@@ -403,7 +437,11 @@ impl App {
         }
         if !self.loading && self.browser.refresh_pending { self.refresh_thumbs(); }
         if self.playing && !self.loading && Instant::now() >= self.deadline {
-            self.step(1);
+            self.automatic_advance = self.step(1);
+            redraw = true;
+        }
+        if let Some(fade) = &self.fade {
+            if fade.started.elapsed() >= FADE_TIME { self.fade = None; }
             redraw = true;
         }
         if self.fullscreen() && self.focus.is_none() && self.overlay_until.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -544,6 +582,43 @@ unsafe fn blit_photo(dc: Handle, dest: Rect, photo: &Photo) {
         photo.pixels.as_ptr().cast(), &info, 0, 0x00CC0020);
 }
 
+unsafe fn draw_frame(dc: Handle, viewport: Rect, app: &App, photo: &Photo) {
+    // HALFTONE provides smooth scaling for the main photo. Thumbnails use COLORONCOLOR.
+    if app.preferences.smooth_scaling {
+        SetStretchBltMode(dc, 4);
+        SetBrushOrgEx(dc, 0, 0, null_mut());
+    }
+    let dest = app.view.destination(viewport, photo.width, photo.height);
+    let blended = app.fade.as_ref().is_some_and(|fade| {
+        let elapsed = fade.started.elapsed().as_secs_f32() / FADE_TIME.as_secs_f32();
+        if elapsed >= 1.0 { return false; }
+        let layer = CreateCompatibleDC(dc);
+        if layer.is_null() { return false; }
+        let bitmap = CreateCompatibleBitmap(dc, viewport.width(), viewport.height());
+        if bitmap.is_null() {
+            DeleteDC(layer);
+            return false;
+        }
+        let previous = SelectObject(layer, bitmap);
+        let area = Rect::new(0, 0, viewport.width(), viewport.height());
+        fill(layer, area, BACK);
+        SetStretchBltMode(layer, if app.preferences.smooth_scaling { 4 } else { 3 });
+        blit_photo(layer, app.view.destination(area, photo.width, photo.height), photo);
+        blit_photo(dc, fade.view.destination(viewport, fade.photo.width, fade.photo.height), &fade.photo);
+        let result = AlphaBlend(dc, viewport.left, viewport.top, viewport.width(), viewport.height(),
+            layer, 0, 0, viewport.width(), viewport.height(), ((elapsed * 255.0) as u32) << 16);
+        SelectObject(layer, previous);
+        DeleteObject(bitmap);
+        DeleteDC(layer);
+        result != 0
+    });
+    if !blended {
+        if app.fade.is_some() { fill(dc, viewport, BACK); }
+        blit_photo(dc, dest, photo);
+    }
+    SetStretchBltMode(dc, 3);
+}
+
 fn inset(area: Rect, amount: i32) -> Rect {
     Rect::new(area.left + amount, area.top + amount, area.width() - 2 * amount, area.height() - 2 * amount)
 }
@@ -588,7 +663,7 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
             let saved = SaveDC(dc);
             if saved != 0 {
                 IntersectClipRect(dc, viewport.left, viewport.top, viewport.right, viewport.bottom);
-                blit_photo(dc, app.view.destination(viewport, photo.width, photo.height), photo);
+                draw_frame(dc, viewport, app, photo);
                 RestoreDC(dc, saved);
             }
         }
@@ -646,7 +721,7 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
             Action::GroupFolders => if app.browser.group_by_folder { "Folders: On" } else { "Group by folder" }.to_owned(),
             Action::PageBack => "Previous page".to_owned(),
             Action::PageNext => "Next page".to_owned(),
-            Action::Open => "Open folder".to_owned(),
+            Action::Open => "Open folder ▾".to_owned(),
             Action::Settings => "Settings".to_owned(),
             Action::Previous => "\u{23ee}".to_owned(),
             Action::Play if app.playing => "\u{23f8}".to_owned(),
@@ -733,6 +808,7 @@ unsafe fn fullscreen(window: Handle) {
             let mut state = state.borrow_mut();
             let app = state.as_mut().unwrap();
             app.placement = None;
+            app.fade = None;
             app.focus = None;
         });
         SetWindowLongW(window, -16, style);
@@ -744,8 +820,10 @@ unsafe fn fullscreen(window: Handle) {
     placement.length = size_of::<Placement>() as u32;
     let mut monitor: Monitor = zeroed();
     monitor.size = size_of::<Monitor>() as u32;
+    let selected = APP.with(|state| state.borrow().as_ref().unwrap().fullscreen_monitor);
     if GetWindowPlacement(window, &mut placement) == 0 ||
-        GetMonitorInfoW(MonitorFromWindow(window, 2), &mut monitor) == 0 {
+        ((selected.is_null() || GetMonitorInfoW(selected, &mut monitor) == 0)
+            && GetMonitorInfoW(MonitorFromWindow(window, 2), &mut monitor) == 0) {
         return;
     }
     let style = GetWindowLongW(window, -16);
@@ -816,14 +894,48 @@ unsafe fn playlist_dialog(window: Handle, save: bool) {
     });
 }
 
+unsafe extern "system" fn collect_monitor(handle: Handle, _: Handle, _: *const Rect, data: isize) -> i32 {
+    let monitors = &mut *(data as *mut Vec<(Handle, String)>);
+    let mut info: NamedMonitor = zeroed();
+    info.monitor.size = size_of::<NamedMonitor>() as u32;
+    if GetMonitorInfoW(handle, &mut info.monitor) != 0 {
+        let name = String::from_utf16_lossy(&info.device[..info.device.iter().position(|&c| c == 0).unwrap_or(32)]);
+        let name = name.rsplit('\\').next().unwrap_or(&name).replace("DISPLAY", "Display ");
+        let bounds = info.monitor.bounds;
+        let primary = if info.monitor.flags & 1 != 0 { " (primary)" } else { "" };
+        monitors.push((handle, format!("{name} — {} × {}{primary}", bounds.width(), bounds.height())));
+    }
+    1
+}
+
+unsafe fn pick_monitor(window: Handle, point: Point) {
+    let mut monitors = Vec::<(Handle, String)>::new();
+    EnumDisplayMonitors(null_mut(), null(), collect_monitor, &mut monitors as *mut _ as isize);
+    monitors.sort_by(|left, right| left.1.cmp(&right.1));
+    let selected = APP.with(|state| state.borrow().as_ref().unwrap().fullscreen_monitor);
+    let menu = CreatePopupMenu();
+    if menu.is_null() { return; }
+    AppendMenuW(menu, if selected.is_null() { 8 } else { 0 }, 1, wide("Current monitor").as_ptr());
+    for (index, (handle, label)) in monitors.iter().enumerate() {
+        AppendMenuW(menu, if *handle == selected { 8 } else { 0 }, index + 2, wide(label).as_ptr());
+    }
+    let command = TrackPopupMenu(menu, 0x180, point.x, point.y, 0, window, null());
+    DestroyMenu(menu);
+    if command != 0 {
+        let monitor = command.checked_sub(2).and_then(|index| monitors.get(index as usize))
+            .map_or(null_mut(), |(handle, _)| *handle);
+        APP.with(|state| state.borrow_mut().as_mut().unwrap().fullscreen_monitor = monitor);
+    }
+}
+
 unsafe fn settings(window: Handle, action: Action) {
-    let (interval, looping, shuffled, subfolders, has_slideshow, can_save, can_move, recent, mut point) = APP.with(|state| {
+    let (interval, crossfade, looping, shuffled, subfolders, has_slideshow, can_save, can_move, recent, mut point) = APP.with(|state| {
         let state = state.borrow();
         let app = state.as_ref().unwrap();
         let layout = Layout::new(client(window), dpi(window), app);
         let bounds = layout.controls.iter().find(|(item, _)| *item == action)
             .map(|(_, bounds)| *bounds).unwrap_or_default();
-        (app.interval, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(),
+        (app.interval, app.preferences.crossfade, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(),
             !app.files.is_empty() && app.scanning.is_none(),
             app.shown.filter(|_| !app.loading && app.scanning.is_none()).map(|index| (index > 0, index + 1 < app.files.len())),
             app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
@@ -834,6 +946,10 @@ unsafe fn settings(window: Handle, action: Action) {
         AppendMenuW(menu, if *seconds == interval { 8 } else { 0 }, i + 1,
             wide(&format!("{seconds} seconds per photo")).as_ptr());
     }
+    let custom = if INTERVALS.contains(&interval) {
+        "Custom duration…".to_owned()
+    } else { format!("Custom duration ({interval} seconds)…") };
+    AppendMenuW(menu, if INTERVALS.contains(&interval) { 0 } else { 8 }, 25, wide(&custom).as_ptr());
     if action == Action::Settings {
         AppendMenuW(menu, 0x800, 0, null());
         AppendMenuW(menu, if looping { 8 } else { 0 }, 5, wide("Loop slideshow").as_ptr());
@@ -841,7 +957,9 @@ unsafe fn settings(window: Handle, action: Action) {
         AppendMenuW(menu, if subfolders { 8 } else { 0 }, 7, wide("Include subfolders").as_ptr());
         AppendMenuW(menu, if has_slideshow { 0 } else { 1 }, 9, wide("Clear slideshow").as_ptr());
         AppendMenuW(menu, 0x800, 0, null());
-        AppendMenuW(menu, 0, 20, wide("Add folders...").as_ptr());
+        AppendMenuW(menu, if crossfade { 8 } else { 0 }, 26, wide("Fullscreen crossfade").as_ptr());
+        AppendMenuW(menu, 0, 27, wide("Fullscreen monitor…").as_ptr());
+        AppendMenuW(menu, 0x800, 0, null());
         AppendMenuW(menu, 0, 21, wide("Open playlist...").as_ptr());
         AppendMenuW(menu, if can_save { 0 } else { 1 }, 22, wide("Save playlist as...").as_ptr());
         let (earlier, later) = can_move.unwrap_or_default();
@@ -860,9 +978,19 @@ unsafe fn settings(window: Handle, action: Action) {
     ClientToScreen(window, &mut point);
     let command = TrackPopupMenu(menu, 0x180, point.x, point.y, 0, window, null());
     DestroyMenu(menu);
-    if command == 20 {
-        if let Some(path) = choose_folder(window) {
-            APP.with(|state| state.borrow_mut().as_mut().unwrap().scan_folder(path, true));
+    if command == 27 {
+        pick_monitor(window, point);
+        return;
+    }
+    if command == 25 {
+        if let Some(seconds) = duration_dialog::choose(window, interval) {
+            APP.with(|state| {
+                let mut state = state.borrow_mut();
+                let app = state.as_mut().unwrap();
+                app.interval = seconds;
+                app.reset_timer();
+                app.save_preferences();
+            });
         }
         return;
     }
@@ -878,6 +1006,7 @@ unsafe fn settings(window: Handle, action: Action) {
                 app.interval = INTERVALS[command as usize - 1];
                 app.reset_timer();
             }
+            26 => app.preferences.crossfade = !app.preferences.crossfade,
             5 => app.loop_slides = !app.loop_slides,
             6 => {
                 if app.shuffle.is_some() {
@@ -933,7 +1062,7 @@ unsafe fn dropped_paths(drop: Handle) -> Vec<PathBuf> {
 }
 
 unsafe fn display_menu(window: Handle) {
-    let Some((mode, mut anchor, alignment)) = APP.with(|state| {
+    let Some((mode, smooth, mut anchor, alignment)) = APP.with(|state| {
         let mut state = state.borrow_mut();
         let app = state.as_mut()?;
         app.reveal();
@@ -941,19 +1070,26 @@ unsafe fn display_menu(window: Handle) {
         let (_, bounds) = layout.controls.iter().find(|(action, _)| *action == Action::Display)?;
         // Open above the fullscreen button and below the windowed button.
         let (y, alignment) = if app.fullscreen() { (bounds.top, 0x20) } else { (bounds.bottom, 0) };
-        Some((app.view.mode, Point { x: bounds.left, y }, alignment))
+        Some((app.view.mode, app.preferences.smooth_scaling, Point { x: bounds.left, y }, alignment))
     }) else { return; };
     let menu = CreatePopupMenu();
     if menu.is_null() { return; }
     for (index, option) in Mode::ALL.into_iter().enumerate() {
         AppendMenuW(menu, if option == mode { 8 } else { 0 }, index + 1, wide(option.label()).as_ptr());
     }
+    AppendMenuW(menu, 0x800, 0, null());
+    AppendMenuW(menu, if smooth { 0 } else { 8 }, 10, wide("Nearest-neighbor scaling").as_ptr());
+    AppendMenuW(menu, if smooth { 8 } else { 0 }, 11, wide("Smooth scaling").as_ptr());
     InvalidateRect(window, null(), 0);
     ClientToScreen(window, &mut anchor);
     let command = TrackPopupMenu(menu, 0x180 | alignment, anchor.x, anchor.y, 0, window, null());
     DestroyMenu(menu);
     APP.with(|state| {
         if let Some(app) = state.borrow_mut().as_mut() {
+            if command == 10 || command == 11 {
+                app.preferences.smooth_scaling = command == 11;
+                app.save_preferences();
+            }
             if let Some(&selected) = command.checked_sub(1).and_then(|index| Mode::ALL.get(index as usize)) {
                 if selected != app.view.mode {
                     app.view.mode = selected;
@@ -978,26 +1114,44 @@ unsafe fn sync_search(window: Handle, focus: bool) {
     InvalidateRect(window, null(), 0);
 }
 
+unsafe fn folder_menu(window: Handle) {
+    let bounds = APP.with(|state| {
+        let state = state.borrow();
+        Layout::new(client(window), dpi(window), state.as_ref().unwrap())
+            .controls.into_iter().find(|(action, _)| *action == Action::Open)
+            .map(|(_, bounds)| bounds)
+    });
+    let Some(bounds) = bounds else { return; };
+    let menu = CreatePopupMenu();
+    if menu.is_null() { return; }
+    AppendMenuW(menu, 0, 1, wide("Open folder…").as_ptr());
+    AppendMenuW(menu, 0, 2, wide("Add folders…").as_ptr());
+    let mut point = Point { x: bounds.left, y: bounds.bottom };
+    ClientToScreen(window, &mut point);
+    let command = TrackPopupMenu(menu, 0x180, point.x, point.y, 0, window, null());
+    DestroyMenu(menu);
+    if command != 0 { browse_folder(window, command == 2); }
+}
+
+unsafe fn browse_folder(window: Handle, append: bool) {
+    let was_playing = APP.with(|state| {
+        let mut state = state.borrow_mut();
+        std::mem::replace(&mut state.as_mut().unwrap().playing, false)
+    });
+    let path = choose_folder(window);
+    APP.with(|state| {
+        let mut state = state.borrow_mut();
+        let app = state.as_mut().unwrap();
+        app.playing = was_playing;
+        app.reset_timer();
+        if let Some(path) = path { app.scan_folder(path, append); }
+    });
+    InvalidateRect(window, null(), 0);
+}
+
 unsafe fn activate(window: Handle, action: Action) {
     match action {
-        Action::Open => {
-            let was_playing = APP.with(|state| {
-                let mut state = state.borrow_mut();
-                let app = state.as_mut().unwrap();
-                std::mem::replace(&mut app.playing, false)
-            });
-            let path = choose_folder(window);
-            APP.with(|state| {
-                let mut state = state.borrow_mut();
-                let app = state.as_mut().unwrap();
-                if let Some(path) = path {
-                    app.set_folder(path);
-                } else {
-                    app.playing = was_playing;
-                    app.reset_timer();
-                }
-            });
-        }
+        Action::Open => folder_menu(window),
         Action::Settings | Action::Interval => settings(window, action),
         Action::Fullscreen => {
             let grid = APP.with(|state| state.borrow().as_ref().is_some_and(|app| app.browser.grid));
@@ -1030,8 +1184,8 @@ unsafe fn activate(window: Handle, action: Action) {
                     }
                     app.refresh_thumbs();
                 }
-                Action::Previous if !app.browser.grid => { app.step(-1); }
-                Action::Next if !app.browser.grid => { app.step(1); }
+                Action::Previous if !app.browser.grid => app.step_manually(-1),
+                Action::Next if !app.browser.grid => app.step_manually(1),
                 Action::Play if !app.browser.grid => app.toggle(),
                 Action::Thumb(index) if !app.loading && app.scanning.is_none() && index < app.files.len() => {
                     let from_grid = std::mem::take(&mut app.browser.grid);
@@ -1049,7 +1203,10 @@ unsafe fn activate(window: Handle, action: Action) {
 
 unsafe fn key(window: Handle, key: usize) -> bool {
     let action = match key {
-        0x4f if GetKeyState(0x11) < 0 => Some(Action::Open),
+        0x4f if GetKeyState(0x11) < 0 => {
+            browse_folder(window, false);
+            return true;
+        }
         0x7a => Some(Action::Fullscreen),
         0x47 => Some(Action::Grid),
         0x4d => Some(Action::Display),
@@ -1440,6 +1597,20 @@ mod playback_tests {
         assert_eq!(app.shown, Some(0));
         assert_eq!(app.failed, HashSet::from([1]));
         assert!(!app.playing);
+
+        app.preferences.crossfade = true;
+        app.placement = Some((unsafe { zeroed() }, 0));
+        app.playing = true;
+        app.deadline = Instant::now();
+        app.tick();
+        wait_for_photo(&mut app);
+        assert_eq!(app.shown, Some(2));
+        assert!(app.fade.is_some(), "Automatic fullscreen advance should fade");
+        app.step_manually(-1);
+        assert!(app.fade.is_none(), "Manual navigation should end the fade immediately");
+        wait_for_photo(&mut app);
+        assert_eq!(app.shown, Some(0));
+        assert!(app.fade.is_none());
         drop(app);
         std::fs::remove_dir_all(folder).unwrap();
     }

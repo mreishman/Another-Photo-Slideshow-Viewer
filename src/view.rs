@@ -22,6 +22,7 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct View {
     pub mode: Mode,
     zoom: f64,
