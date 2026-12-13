@@ -35,8 +35,22 @@
 - Offer nearest-neighbor and smooth (Windows halftone) photo scaling.
 - Keep manual keyboard navigation immediate when transitions are enabled.
 
-## 0.9.0 — Release polish
+## 0.9.0 — Photo-first design and accessibility
 
+- Give photos more room with a charcoal canvas, compact toolbar, and slim filmstrip. Highlight the current thumbnail with an amber outline.
+- Use Segoe UI typography and Fluent-style icons. Keep text labels for **Open folder** and **Display**, and give icon-only controls accessible names.
+- Center Previous, Play/Pause, and Next in the playback bar. Make Play/Pause prominent and group the slide count, duration, and fullscreen controls on the right.
+- Use a floating fullscreen playback bar that appears on pointer movement or keyboard navigation. Keep **Exit fullscreen** labeled and Esc available.
 - Improve keyboard and screen-reader access.
-- Test large folders and mixed-DPI monitors.
+- Test the windowed and fullscreen layouts on mixed-DPI monitors.
+
+## 0.10.0 — Slideshow settings
+
+- Add a startup setting to restore the last open slideshow or start with an empty viewer.
+- Add a folder drop setting to append photos to the current slideshow or replace it with photos from the dropped folder.
+- Test large folders.
+
+## 0.11.0 — Windows packaging
+
+- Add a dedicated Windows app icon and use it for the executable, taskbar, and shortcuts.
 - Add a Windows installer alongside the portable ZIP.
