@@ -25,11 +25,12 @@ Use `cargo build --release` to produce `target\release\another-photo-slideshow-v
 | Open folder dropdown | Open a replacement folder or append photos to the current slideshow |
 | Ctrl+O | Open a replacement folder |
 | Left or Right | Previous or next photo |
-| Space | Play or pause |
+| Space with focus on the viewer | Play or pause |
 | Click a thumbnail | Jump to that photo |
 | Settings | Choose the slide interval or toggle looping and shuffle |
 | F11 / Esc | Enter or leave fullscreen |
-| Tab / Shift+Tab / Enter | Move control focus and activate it |
+| Tab / Shift+Tab | Move keyboard focus between controls |
+| Enter / Space on a focused button | Activate that button |
 
 The viewer starts paused and defaults to five seconds per photo with looping enabled. It applies photo orientation metadata, blends PNG transparency over the dark canvas, and reports unreadable images. JPEG photos from an iPhone can be opened directly. HEIC is outside this release's format list.
 

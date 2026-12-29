@@ -9,7 +9,7 @@ pub const WINDOW_STYLE: u32 = 0x00CF0000;
 pub struct Point { pub x: i32, pub y: i32 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 impl Rect {
     pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
@@ -33,6 +33,12 @@ pub struct Class {
 pub struct Message {
     pub window: Handle, pub message: u32, pub wparam: usize, pub lparam: isize,
     pub time: u32, pub pt: Point, pub private: u32,
+}
+
+#[repr(C)]
+pub struct DrawItem {
+    pub kind: u32, pub id: u32, pub item: u32, pub action: u32, pub state: u32,
+    pub window: Handle, pub dc: Handle, pub bounds: Rect, pub data: usize,
 }
 
 #[repr(C)]
@@ -92,6 +98,12 @@ extern "system" {
         param: Handle) -> Handle;
     pub fn DefWindowProcW(w: Handle, msg: u32, wp: usize, lp: isize) -> isize;
     pub fn SendMessageW(window: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+    pub fn IsWindowEnabled(window: Handle) -> i32;
+    pub fn EnableWindow(window: Handle, enabled: i32) -> i32;
+    pub fn GetFocus() -> Handle;
+    pub fn SetWindowTextW(window: Handle, text: *const u16) -> i32;
+    pub fn GetWindowRect(window: Handle, rect: *mut Rect) -> i32;
+    pub fn MapWindowPoints(from: Handle, to: Handle, points: *mut Point, count: u32) -> i32;
     pub fn SetFocus(window: Handle) -> Handle;
     pub fn GetWindowTextW(window: Handle, text: *mut u16, max: i32) -> i32;
     pub fn ShowWindow(w: Handle, command: i32) -> i32;
@@ -140,6 +152,8 @@ extern "system" {
     pub fn SaveDC(dc: Handle) -> i32;
     pub fn RestoreDC(dc: Handle, saved: i32) -> i32;
     pub fn IntersectClipRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn GetStockObject(index: i32) -> Handle;
+    pub fn RoundRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32;
     pub fn CreateSolidBrush(color: u32) -> Handle;
     pub fn DeleteObject(object: Handle) -> i32;
     pub fn CreateCompatibleDC(dc: Handle) -> Handle;

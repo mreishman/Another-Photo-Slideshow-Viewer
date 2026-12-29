@@ -27,12 +27,14 @@ use std::{
 use view::{Mode, View};
 use win::*;
 
-const BACK: u32 = 0x14100e;
+const BACK: u32 = 0x191817;
 const PANEL: u32 = 0x26211c;
 const LINE: u32 = 0x403831;
 const TEXT: u32 = 0xf5f3f0;
 const MUTED: u32 = 0xb8aea4;
-const ACCENT: u32 = 0xf5d34f;
+const ACCENT: u32 = 0x70baff;
+const BUTTON_BASE: usize = 200;
+const BUTTON_COUNT: usize = 14;
 const FADE_TIME: Duration = Duration::from_millis(400);
 const INTERVALS: [u64; 4] = [3, 5, 10, 30];
 
@@ -55,6 +57,7 @@ struct Fade {
 struct App {
     browser: Browser,
     search: Handle,
+    buttons: [Handle; BUTTON_COUNT],
     preferences: Preferences,
     active_folder: Option<PathBuf>,
     scanning: Option<PendingFolder>,
@@ -82,7 +85,6 @@ struct App {
     shuffle: Option<Shuffle>,
     placement: Option<(Placement, i32)>,
     overlay_until: Option<Instant>,
-    pointer: Point,
     focus: Option<Action>,
 }
 
@@ -95,13 +97,13 @@ impl App {
         let interval = preferences.interval;
         let loop_slides = preferences.looping;
         Self {
-            browser: Browser::default(), search: null_mut(), preferences, active_folder: None, scanning: None, folder_epoch: 0,
+            browser: Browser::default(), search: null_mut(), buttons: [null_mut(); BUTTON_COUNT], preferences, active_folder: None, scanning: None, folder_epoch: 0,
             files: Vec::new(), index: 0, shown: None, direction: 1, frame: None, view: View::default(), drag: None, thumbs: HashMap::new(),
             fade: None, automatic_advance: false, fullscreen_monitor: null_mut(),
             failed: HashSet::new(), worker: Worker::new(), generation: 0,
             playing: false, loading: false, interval, deadline: Instant::now(),
             status: String::new(), loop_slides, shuffle, placement: None,
-            overlay_until: None, pointer: Point { x: -1, y: -1 }, focus: None,
+            overlay_until: None, focus: None,
         }
     }
 
@@ -329,7 +331,6 @@ impl App {
     }
 
     fn can_step(&self, direction: isize) -> bool {
-        if self.loading || self.scanning.is_some() { return false; }
         match &self.shuffle {
             Some(shuffle) => shuffle.peek(direction, &self.failed).is_some()
                 || (direction > 0 && self.loop_slides
@@ -492,33 +493,33 @@ impl Layout {
                 scrollbar: Rect::default(),
             };
         }
-        let tray_height = if app.files.is_empty() { 0 } else { d(117) };
-        let footer = h - d(58);
+        let tray_height = if app.files.is_empty() { 0 } else { d(82) };
+        let footer = h - d(52);
         let tray_top = footer - tray_height;
         let mut controls = Vec::new();
         let mut layout = if full {
             Self {
                 canvas: area, bar: Rect::default(), tray: Rect::default(), controls: Vec::new(),
-                counter: Rect::new(w / 2 + d(71), h - d(61), d(75), d(38)),
+                counter: Rect::new(w / 2 + d(83), h - d(61), d(75), d(36)),
                 scrollbar: Rect::default(),
             }
         } else {
-            controls.push((Action::Grid, Rect::new(d(156), d(7), d(90), d(35))));
-            controls.push((Action::Open, Rect::new(d(14), d(7), d(133), d(35))));
-            controls.push((Action::Display, Rect::new(w - d(252), d(7), d(128), d(35))));
-            controls.push((Action::Settings, Rect::new(w - d(112), d(7), d(98), d(35))));
+            controls.push((Action::Grid, Rect::new(d(156), d(5), d(90), d(32))));
+            controls.push((Action::Open, Rect::new(d(14), d(5), d(133), d(32))));
+            controls.push((Action::Display, Rect::new(w - d(270), d(5), d(150), d(32))));
+            controls.push((Action::Settings, Rect::new(w - d(112), d(5), d(98), d(32))));
             let start = app.first_thumb();
             let slots = (app.files.len() - start).min(5) as i32;
             let tile = (w - d(20) - d(7) * slots.saturating_sub(1)) / slots.max(1);
             for slot in 0..slots {
                 controls.push((Action::Thumb(start + slot as usize),
-                    Rect::new(d(10) + slot * (tile + d(7)), tray_top + d(8), tile, tray_height - d(32))));
+                    Rect::new(d(10) + slot * (tile + d(7)), tray_top + d(8), tile, tray_height - d(24))));
             }
             Self {
-                canvas: Rect::new(0, d(48), w, (tray_top - d(48)).max(0)),
-                bar: Rect::new(0, 0, w, d(48)),
+                canvas: Rect::new(0, d(42), w, (tray_top - d(42)).max(0)),
+                bar: Rect::new(0, 0, w, d(42)),
                 tray: Rect::new(0, tray_top, w, tray_height), controls: Vec::new(),
-                counter: Rect::new(w / 2 + d(119), footer + d(10), d(82), d(38)),
+                counter: Rect::new(w - d(234), footer + d(8), d(82), d(36)),
                 scrollbar: if app.files.len() > 5 {
                     Rect::new(d(10), footer - d(18), w - d(20), d(12))
                 } else { Rect::default() },
@@ -526,19 +527,22 @@ impl Layout {
             }
         };
         if !full || app.overlay() {
-            let left = w / 2 - d(if full { 145 } else { 199 });
-            let top = if full { h - d(61) } else { footer + d(10) };
-            for (i, action) in [Action::Previous, Action::Play, Action::Next].into_iter().enumerate() {
-                controls.push((action, Rect::new(left + d(67) * i as i32, top, d(59), d(38))));
-            }
+            let middle = w / 2;
+            let top = if full { h - d(61) } else { footer + d(8) };
+            controls.extend([
+                (Action::Previous, Rect::new(middle - d(76), top, d(42), d(36))),
+                (Action::Play, Rect::new(middle - d(28), top, d(56), d(36))),
+                (Action::Next, Rect::new(middle + d(34), top, d(42), d(36))),
+            ]);
             if full {
-                controls.push((Action::Display, Rect::new(d(14), top, d(128), d(38))));
-                controls.push((Action::Fullscreen, Rect::new(w - d(158), top, d(144), d(38))));
+                controls.push((Action::Display, Rect::new(middle - d(266), top, d(151), d(36))));
+                controls.push((Action::Fullscreen, Rect::new(middle + d(164), top, d(105), d(36))));
             } else {
-                controls.push((Action::Interval, Rect::new(w / 2 + d(21), top, d(86), d(38))));
-                controls.push((Action::Fullscreen, Rect::new(w - d(62), top, d(48), d(38))));
+                controls.push((Action::Interval, Rect::new(w - d(145), top, d(85), d(36))));
+                controls.push((Action::Fullscreen, Rect::new(w - d(53), top, d(39), d(36))));
             }
         }
+        controls.sort_by_key(|(_, rect)| (rect.top, rect.left));
         layout.controls = controls;
         layout
     }
@@ -674,66 +678,15 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     if !app.fullscreen() {
         fill(dc, layout.bar, PANEL);
         fill(dc, layout.tray, PANEL);
-        let footer_top = area.bottom - d(58);
-        fill(dc, Rect::new(0, footer_top, area.width(), d(58)), PANEL);
+        let footer_top = area.bottom - d(52);
+        fill(dc, Rect::new(0, footer_top, area.width(), d(52)), PANEL);
         fill(dc, Rect::new(0, footer_top, area.width(), d(1).max(1)), LINE);
     } else if app.overlay() {
-        fill(dc, Rect::new(area.width() / 2 - d(156), area.bottom - d(68), d(315), d(52)), PANEL);
+        rounded(dc, Rect::new(area.width() / 2 - d(278), area.bottom - d(69), d(556), d(52)), d(12), PANEL);
     }
     if layout.scrollbar.width() > 0 {
         fill(dc, layout.scrollbar, BACK);
         fill(dc, scrollbar_thumb(layout.scrollbar, app), MUTED);
-    }
-    for (action, bounds) in layout.controls {
-        if let Action::Thumb(index) = action {
-            let border = if index == app.index || app.focus == Some(action) { ACCENT } else { LINE };
-            fill(dc, bounds, border);
-            let mut inside = inset(bounds, d(2).max(1));
-            if app.browser.grid {
-                let footer = Rect::new(inside.left, inside.bottom - d(24), inside.width(), d(24));
-                fill(dc, footer, PANEL);
-                label(dc, inset(footer, d(3)), &app.files[index].file_name().unwrap_or_default().to_string_lossy(), TEXT);
-                inside.bottom = footer.top;
-            }
-            fill(dc, inside, BACK);
-            if let Some(Some(photo)) = app.thumbs.get(&index) {
-                fitted(dc, inside, photo);
-            } else {
-                label(dc, inside, if app.thumbs.contains_key(&index) { "Unavailable" } else { "…" }, MUTED);
-            }
-            continue;
-        }
-        let disabled = match action {
-            Action::PageBack => app.browser.page_index == 0,
-            Action::PageNext => app.browser.page_index + 1 >= app.browser.page_count(),
-            Action::Previous => !app.can_step(-1),
-            Action::Next => !app.can_step(1),
-            Action::Play => app.files.len() < 2,
-            _ => false,
-        };
-        let border = if app.focus == Some(action) { ACCENT } else { LINE };
-        let face = if bounds.contains(app.pointer) && !disabled { rgb(57, 67, 77) } else { rgb(42, 49, 57) };
-        fill(dc, bounds, border);
-        fill(dc, inset(bounds, d(if app.focus == Some(action) { 2 } else { 1 }).max(1)), face);
-        let caption = match action {
-            Action::Grid => if app.browser.grid { "Back to viewer" } else { "Grid" }.to_owned(),
-            Action::Sort => if app.browser.by_date { "Sort: Date modified" } else { "Sort: Name" }.to_owned(),
-            Action::GroupFolders => if app.browser.group_by_folder { "Folders: On" } else { "Group by folder" }.to_owned(),
-            Action::PageBack => "Previous page".to_owned(),
-            Action::PageNext => "Next page".to_owned(),
-            Action::Open => "Open folder ▾".to_owned(),
-            Action::Settings => "Settings".to_owned(),
-            Action::Previous => "\u{23ee}".to_owned(),
-            Action::Play if app.playing => "\u{23f8}".to_owned(),
-            Action::Play => "\u{25b6}".to_owned(),
-            Action::Next => "\u{23ed}".to_owned(),
-            Action::Interval => format!("{} s  \u{25be}", app.interval),
-            Action::Display => format!("{}  \u{25be}", app.view.mode.label()),
-            Action::Fullscreen if app.fullscreen() => "Exit fullscreen".to_owned(),
-            Action::Fullscreen => "\u{26f6}".to_owned(),
-            Action::Thumb(_) => continue,
-        };
-        label(dc, bounds, &caption, if disabled { MUTED } else { TEXT });
     }
     if !app.fullscreen() || app.overlay() {
         let index = app.shown.map_or(0, |index| index + 1);
@@ -756,7 +709,167 @@ unsafe fn draw(dc: Handle, area: Rect, scale: i32, app: &App) {
     }
 }
 
+unsafe fn rounded(dc: Handle, rect: Rect, radius: i32, color: u32) {
+    let brush = CreateSolidBrush(color);
+    if brush.is_null() { return; }
+    let old_brush = SelectObject(dc, brush);
+    let old_pen = SelectObject(dc, GetStockObject(8)); // NULL_PEN
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(brush);
+}
+
+unsafe fn draw_button(dc: Handle, bounds: Rect, scale: i32, app: &App, action: Action, state: u32) {
+    let d = |n| n * scale / 96;
+    let focused = state & 0x10 != 0;
+    let pressed = state & 1 != 0;
+    let icon = matches!(action, Action::Previous | Action::Play | Action::Next)
+        || action == Action::Fullscreen && !app.fullscreen();
+    let font = CreateFontW(-d(if icon { 18 } else { 14 }), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+        wide(if icon { "Segoe MDL2 Assets" } else { "Segoe UI" }).as_ptr());
+    let previous = if font.is_null() { null_mut() } else { SelectObject(dc, font) };
+    SetBkMode(dc, 1);
+    SetStretchBltMode(dc, 3);
+    paint_button_face(dc, bounds, d, app, action, focused, pressed);
+    if !font.is_null() {
+        SelectObject(dc, previous);
+        DeleteObject(font);
+    }
+}
+
+unsafe fn paint_button_face(dc: Handle, bounds: Rect, d: impl Fn(i32) -> i32,
+    app: &App, action: Action, focused: bool, pressed: bool)
+{
+    if let Action::Thumb(index) = action {
+        let border = if Some(index) == app.shown || focused { ACCENT } else { LINE };
+        fill(dc, bounds, border);
+        let mut inside = inset(bounds, d(2).max(1));
+        if app.browser.grid {
+            let footer = Rect::new(inside.left, inside.bottom - d(24), inside.width(), d(24));
+            fill(dc, footer, PANEL);
+            label(dc, inset(footer, d(3)), &app.files[index].file_name().unwrap_or_default().to_string_lossy(), TEXT);
+            inside.bottom = footer.top;
+        }
+        fill(dc, inside, BACK);
+        if let Some(Some(photo)) = app.thumbs.get(&index) {
+            fitted(dc, inside, photo);
+        } else {
+            label(dc, inside, if app.thumbs.contains_key(&index) { "Unavailable" } else { "…" }, MUTED);
+        }
+        return;
+    }
+    let disabled = button_disabled(app, action);
+    let border = if focused { ACCENT } else { LINE };
+    let primary = action == Action::Play && !disabled;
+    let face = if primary { ACCENT } else if pressed { LINE } else { rgb(54, 51, 49) };
+    fill(dc, bounds, PANEL);
+    rounded(dc, bounds, d(8), border);
+    rounded(dc, inset(bounds, d(if focused { 2 } else { 1 }).max(1)), d(7), face);
+    let caption = match action {
+        Action::Grid => if app.browser.grid { "Back to viewer" } else { "Grid" }.to_owned(),
+        Action::Sort => if app.browser.by_date { "Sort: Date modified" } else { "Sort: Name" }.to_owned(),
+        Action::GroupFolders => if app.browser.group_by_folder { "Folders: On" } else { "Group by folder" }.to_owned(),
+        Action::PageBack => "Previous page".to_owned(),
+        Action::PageNext => "Next page".to_owned(),
+        Action::Open => "Open folder ▾".to_owned(),
+        Action::Settings => "Settings".to_owned(),
+        Action::Previous => "\u{e892}".to_owned(),
+        Action::Play if app.playing => "\u{e769}".to_owned(),
+        Action::Play => "\u{e768}".to_owned(),
+        Action::Next => "\u{e893}".to_owned(),
+        Action::Interval => format!("{} s  \u{25be}", app.interval),
+        Action::Display => format!("Display: {}  \u{25be}", app.view.mode.label()),
+        Action::Fullscreen if app.fullscreen() => "Exit fullscreen".to_owned(),
+        Action::Fullscreen => "\u{e740}".to_owned(),
+        Action::Thumb(_) => return,
+    };
+    label(dc, bounds, &caption, if disabled { MUTED } else if primary { BACK } else { TEXT });
+}
+
+fn button_disabled(app: &App, action: Action) -> bool {
+    match action {
+        Action::PageBack => app.browser.page_index == 0,
+        Action::PageNext => app.browser.page_index + 1 >= app.browser.page_count(),
+        Action::Previous => !app.can_step(-1),
+        Action::Next => !app.can_step(1),
+        Action::Play => app.files.len() < 2,
+        _ => false,
+    }
+}
+
+fn button_name(app: &App, action: Action) -> String {
+    match action {
+        Action::Open => "Open folder".into(),
+        Action::Settings => "Settings".into(),
+        Action::Previous => "Previous photo".into(),
+        Action::Play if app.playing => "Pause slideshow".into(),
+        Action::Play => "Play slideshow".into(),
+        Action::Next => "Next photo".into(),
+        Action::Interval => format!("Slide duration, {} seconds", app.interval),
+        Action::Display => format!("Display mode, {}", app.view.mode.label()),
+        Action::Fullscreen if app.fullscreen() => "Exit fullscreen".into(),
+        Action::Fullscreen => "Enter fullscreen".into(),
+        Action::Grid if app.browser.grid => "Back to viewer".into(),
+        Action::Grid => "Thumbnail grid".into(),
+        Action::Sort if app.browser.by_date => "Sort by date modified".into(),
+        Action::Sort => "Sort by name".into(),
+        Action::GroupFolders if app.browser.group_by_folder => "Group by folder, on".into(),
+        Action::GroupFolders => "Group by folder, off".into(),
+        Action::PageBack => "Previous page".into(),
+        Action::PageNext => "Next page".into(),
+        Action::Thumb(index) => format!("Photo {}, {}", index + 1, app.files[index].file_name().unwrap_or_default().to_string_lossy()),
+    }
+}
+
+thread_local! {
+    static BUTTON_ACTIONS: RefCell<[Option<Action>; BUTTON_COUNT]> = const { RefCell::new([None; BUTTON_COUNT]) };
+}
+
+fn button_action(id: usize) -> Option<Action> {
+    BUTTON_ACTIONS.with(|actions| id.checked_sub(BUTTON_BASE).and_then(|slot| {
+        actions.borrow().get(slot).copied().flatten()
+    }))
+}
+
+unsafe fn sync_buttons(window: Handle) {
+    let Some((buttons, items)) = APP.with(|state| {
+        let state = state.borrow();
+        let app = state.as_ref()?;
+        let items: Vec<_> = Layout::new(client(window), dpi(window), app).controls.into_iter()
+            .map(|(action, bounds)| (action, bounds, button_name(app, action), button_disabled(app, action))).collect();
+        Some((app.buttons, items))
+    }) else { return; };
+    BUTTON_ACTIONS.with(|actions| {
+        for (slot, action) in actions.borrow_mut().iter_mut().enumerate() {
+            *action = items.get(slot).map(|item| item.0);
+        }
+    });
+    for (slot, button) in buttons.into_iter().enumerate().filter(|(_, button)| !button.is_null()) {
+        let visible = GetWindowLongW(button, -16) as u32 & 0x10000000 != 0;
+        if let Some((_, bounds, name, disabled)) = items.get(slot) {
+            let name = wide(name);
+            let mut old_name = vec![0; name.len() + 1];
+            let length = GetWindowTextW(button, old_name.as_mut_ptr(), old_name.len() as i32) as usize;
+            if old_name[..length + 1] != name { SetWindowTextW(button, name.as_ptr()); }
+            let mut existing = Rect::default();
+            GetWindowRect(button, &mut existing);
+            MapWindowPoints(null_mut(), window, (&mut existing as *mut Rect).cast(), 2);
+            if !visible || existing != *bounds {
+                SetWindowPos(button, null_mut(), bounds.left, bounds.top, bounds.width(), bounds.height(), 0x54);
+            }
+            if (IsWindowEnabled(button) == 0) != *disabled {
+                EnableWindow(button, i32::from(!disabled));
+            }
+            InvalidateRect(button, null(), 0);
+        } else if visible {
+            ShowWindow(button, 0);
+        }
+    }
+}
+
 unsafe fn paint(window: Handle) {
+    sync_buttons(window);
     let mut data: Paint = zeroed();
     let target = BeginPaint(window, &mut data);
     let area = client(window);
@@ -1156,6 +1269,7 @@ unsafe fn activate(window: Handle, action: Action) {
         Action::Fullscreen => {
             let grid = APP.with(|state| state.borrow().as_ref().is_some_and(|app| app.browser.grid));
             if grid { activate(window, Action::Grid); }
+            SetFocus(window);
             fullscreen(window);
         }
         Action::Display => display_menu(window),
@@ -1229,23 +1343,22 @@ unsafe fn key(window: Handle, key: usize) -> bool {
         0x0d => APP.with(|state| state.borrow().as_ref().and_then(|app| app.focus)),
         0x1b => APP.with(|state| state.borrow().as_ref().and_then(|app| if app.fullscreen() { Some(Action::Fullscreen) } else if app.browser.grid { Some(Action::Grid) } else { None })),
         9 => {
-            let backwards = GetKeyState(0x10) < 0;
-            APP.with(|state| {
-                let mut state = state.borrow_mut();
-                let app = state.as_mut().unwrap();
-                app.reveal();
-                let controls = Layout::new(client(window), dpi(window), app).controls;
-                let length = controls.len();
-                if length == 0 { return; }
-                let position = controls.iter().position(|(action, _)| Some(*action) == app.focus);
-                let index = match (position, backwards) {
-                    (Some(i), true) => (i + length - 1) % length,
-                    (Some(i), false) => (i + 1) % length,
-                    (None, true) => length - 1,
-                    (None, false) => 0,
-                };
-                app.focus = Some(controls[index].0);
+            APP.with(|state| state.borrow_mut().as_mut().unwrap().reveal());
+            sync_buttons(window);
+            let (buttons, search, grid) = APP.with(|state| {
+                let state = state.borrow();
+                let app = state.as_ref().unwrap();
+                (app.buttons, app.search, app.browser.grid)
             });
+            let mut targets: Vec<_> = buttons.into_iter().enumerate()
+                .filter(|(slot, button)| button_action(BUTTON_BASE + *slot).is_some() && !button.is_null() && IsWindowEnabled(*button) != 0)
+                .map(|(_, button)| button).collect();
+            if grid && !search.is_null() { targets.insert(targets.len().min(1), search); }
+            if GetKeyState(0x10) < 0 { targets.reverse(); }
+            let current = GetFocus();
+            if let Some(&target) = targets.iter().cycle().nth(
+                targets.iter().position(|&candidate| candidate == current).map_or(0, |index| index + 1)
+            ) { SetFocus(target); }
             InvalidateRect(window, null(), 0);
             return true;
         }
@@ -1276,9 +1389,18 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
         }
         0x000f => paint(window),
         0x0014 => return 1,
+        0x002b if button_action(wp).is_some() => {
+            let item = &*(lp as *const DrawItem);
+            APP.with(|state| {
+                if let Some(app) = state.borrow().as_ref() {
+                    draw_button(item.dc, item.bounds, dpi(window), app, button_action(wp).unwrap(), item.state);
+                }
+            });
+            return 1;
+        }
         0x0024 => {
             let minimum = &mut *(lp as *mut MinMax);
-            minimum.min_track = Point { x: 600 * dpi(window) / 96, y: 390 * dpi(window) / 96 };
+            minimum.min_track = Point { x: 650 * dpi(window) / 96, y: 390 * dpi(window) / 96 };
         }
         0x0100 if key(window, wp) => {}
         0x0111 if (wp & 0xffff) == 101 && (wp >> 16) == 0x0300 => {
@@ -1292,6 +1414,21 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
                 }
             });
             InvalidateRect(window, null(), 0);
+        }
+        0x0111 if button_action(wp & 0xffff).is_some() => {
+            let action = button_action(wp & 0xffff).unwrap();
+            match wp >> 16 {
+                0 => activate(window, action),
+                6 | 7 => APP.with(|state| {
+                    if let Ok(mut state) = state.try_borrow_mut() {
+                        if let Some(app) = state.as_mut() {
+                            app.focus = (wp >> 16 == 6).then_some(action);
+                            app.reveal();
+                        }
+                    }
+                }),
+                _ => {}
+            }
         }
         0x0113 if wp == 1 => {
             let redraw = APP.with(|state| state.borrow_mut().as_mut().is_some_and(App::tick));
@@ -1317,11 +1454,11 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
             });
         }
         0x0200..=0x0202 => {
+            if msg == 0x0201 { SetFocus(window); }
             let pointer = Point { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
             let action = APP.with(|state| {
                 let mut state = state.borrow_mut();
                 let app = state.as_mut()?;
-                app.pointer = pointer;
                 let layout = Layout::new(client(window), dpi(window), app);
                 if msg == 0x0201 && layout.scrollbar.contains(pointer) {
                     app.browser.scrollbar_drag = true;
@@ -1418,7 +1555,16 @@ fn main() {
                 SendMessageW(search, 0x1501, 1, wide("Search filenames").as_ptr() as isize);
                 SendMessageW(search, 0x00c5, 1023, 0);
             }
-            APP.with(|state| state.borrow_mut().as_mut().unwrap().search = search);
+            let buttons = std::array::from_fn(|slot| {
+                CreateWindowExW(0, wide("BUTTON").as_ptr(), null(), 0x4001_400b,
+                    0, 0, 0, 0, window, (BUTTON_BASE + slot) as Handle, instance, null_mut())
+            });
+            APP.with(|state| {
+                let mut state = state.borrow_mut();
+                let app = state.as_mut().unwrap();
+                app.search = search;
+                app.buttons = buttons;
+            });
             let dark = 1i32;
             DwmSetWindowAttribute(window, 20, (&dark as *const i32).cast(), 4);
             SetTimer(window, 1, 45, null_mut());
@@ -1430,7 +1576,15 @@ fn main() {
                     match message.wparam {
                         0x1b => { activate(window, Action::Grid); continue; }
                         0x7a => { activate(window, Action::Fullscreen); continue; }
-                        9 | 0x0d => { SetFocus(window); continue; }
+                        9 => { key(window, 9); continue; }
+                        _ => {}
+                    }
+                }
+                if message.message == 0x0100 && buttons.contains(&message.window) {
+                    match message.wparam {
+                        0x20 => {} // Space invokes the focused native button.
+                        0x0d => { SendMessageW(message.window, 0x00f5, 0, 0); continue; }
+                        other if key(window, other) => continue,
                         _ => {}
                     }
                 }
@@ -1613,5 +1767,37 @@ mod playback_tests {
         assert!(app.fade.is_none());
         drop(app);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn controls_fit_at_supported_dpi_scales() {
+        let mut app = App::new(Preferences::default());
+        app.files = (0..12).map(|index| PathBuf::from(format!("{index}.bmp"))).collect();
+        for dpi in [96, 120, 144, 192] {
+            let area = Rect::new(0, 0, 650 * dpi / 96, 390 * dpi / 96);
+            for (fullscreen, grid) in [(false, false), (false, true), (true, false)] {
+                app.placement = fullscreen.then(|| (unsafe { zeroed() }, 0));
+                app.browser.grid = grid;
+                app.browser.rebuild(&app.files);
+                app.reveal();
+                let layout = Layout::new(area, dpi, &app);
+                assert!(layout.controls.len() <= BUTTON_COUNT);
+                for (index, (action, rect)) in layout.controls.iter().enumerate() {
+                    assert!(rect.width() > 0 && rect.height() > 0);
+                    assert!(area.contains(Point { x: rect.left, y: rect.top }));
+                    assert!(area.contains(Point { x: rect.right - 1, y: rect.bottom - 1 }));
+                    assert!(!button_name(&app, *action).is_empty());
+                    for (_, other) in &layout.controls[index + 1..] {
+                        assert!(rect.right <= other.left || other.right <= rect.left
+                            || rect.bottom <= other.top || other.bottom <= rect.top);
+                    }
+                }
+            }
+        }
     }
 }

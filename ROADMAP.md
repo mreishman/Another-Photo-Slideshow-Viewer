@@ -35,14 +35,14 @@
 - Offer nearest-neighbor and smooth (Windows halftone) photo scaling.
 - Keep manual keyboard navigation immediate when transitions are enabled.
 
-## 0.9.0 — Photo-first design and accessibility
+## 0.9.0 — Photo-first design and accessibility (implemented)
 
 - Give photos more room with a charcoal canvas, compact toolbar, and slim filmstrip. Highlight the current thumbnail with an amber outline.
 - Use Segoe UI typography and Fluent-style icons. Keep text labels for **Open folder** and **Display**, and give icon-only controls accessible names.
 - Center Previous, Play/Pause, and Next in the playback bar. Make Play/Pause prominent and group the slide count, duration, and fullscreen controls on the right.
 - Use a floating fullscreen playback bar that appears on pointer movement or keyboard navigation. Keep **Exit fullscreen** labeled and Esc available.
 - Improve keyboard and screen-reader access.
-- Test the windowed and fullscreen layouts on mixed-DPI monitors.
+- Check layout geometry at 100%, 125%, 150%, and 200% scaling. Hands-on testing across mixed-DPI monitors remains open.
 
 ## 0.10.0 — Slideshow settings
 
