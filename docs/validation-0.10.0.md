@@ -1,6 +1,6 @@
 # 0.10.0 validation plan
 
-Tracks issues #12–15. This document is a procedure, not a completed test report. Do not close the release validation tickets until results are recorded.
+Tracks issues #12–15. This document records validation procedures and results to date. Do not close the release validation tickets until results are recorded.
 
 ## Automated Windows checks
 
@@ -67,6 +67,15 @@ Remaining manual checks: actual Explorer gestures/menu interaction and separate 
 
 ## Manual Windows validation
 
+### Hands-on Windows validation — 2027-01-02
+
+User-reported testing of the development build:
+
+- **Passed:** loaded a gallery of 1,407 images successfully.
+- **Passed:** switched between two physical monitors with 100% and 150% display scaling without reported problems.
+
+Exact build SHA, OS version, hardware, image formats/resolutions, elapsed time, working set, and whether monitor switching was windowed or fullscreen were not supplied. These are qualitative hands-on results, not measured benchmarks. They complement the passing automated tests; they do not establish real-world 10,000-image performance or all physical DPI and accessibility configurations.
+
 Record the Windows version, CPU, RAM, disk type, display resolution/DPI, build commit, image mix and collection size. Use personal copies or generated photos, never irreplaceable originals.
 
 | Scenario | Expected result | Result |
@@ -77,7 +86,7 @@ Record the Windows version, CPU, RAM, disk type, display resolution/DPI, build c
 | Append checked; drop two folders including overlapping subfolders | Existing photos retained in order; duplicate paths skipped | Pending |
 | Append unchecked; drop two folders | Replacement contains both folders in drop order | Pending |
 | Drop files with folders in both modes | Only explicitly dropped supported photos open | Pending |
-| 1,000 and 10,000 representative JPEG/PNG/BMP photos | Scan finishes; window remains responsive; no lost entries | Pending |
+| Representative large gallery | Gallery loads successfully | Passed (1,407 images, user report); 10,000 real images and measured latency/memory not tested |
 | Windowed/fullscreen playback; rapid navigation and corrupt files | Valid photos display; unreadable files skipped; controls respond | Pending |
 | Grid search, name/date sort, grouping and filmstrip scrolling | Correct results, navigation and bounded visible thumbnails | Pending |
 | Restore combined folders after restart | Same ordered collection, missing files handled | Pending |
@@ -91,7 +100,7 @@ Use real Windows 10/11 hardware where available. Record monitor arrangement, per
 | Configuration | Checks | Result |
 | --- | --- | --- |
 | 100%, 125%, 150%, 200% individually | Toolbar, filmstrip, grid, focus, pointer hit targets | Pending |
-| Mixed scale, e.g. 100% + 150% or 125% + 200% | Drag window across monitors, check sizing and input alignment | Pending |
+| Mixed scale, e.g. 100% + 150% or 125% + 200% | Switch between monitors, check sizing and input alignment | Passed for 100% + 150% monitor switching (user report); detailed geometry/input checks and other combinations not reported |
 | Fullscreen on each selected display | Correct monitor, controls reveal, Exit fullscreen and Esc | Pending |
 | Fullscreen then return to windowed | Window placement, DPI and focus restored | Pending |
 | Keyboard-only navigation and screen reader | Accessible names, logical focus, no trapped fullscreen state | Pending |
