@@ -23,6 +23,8 @@ pub struct Preferences {
     pub looping: bool,
     pub shuffled: bool,
     pub subfolders: bool,
+    pub restore_on_startup: bool,
+    pub append_dropped_folders: bool,
     pub recent: Vec<PathBuf>,
 }
 
@@ -36,6 +38,8 @@ impl Default for Preferences {
             looping: true,
             shuffled: false,
             subfolders: false,
+            restore_on_startup: true,
+            append_dropped_folders: false,
             recent: Vec::new(),
         }
     }
@@ -72,6 +76,8 @@ impl Preferences {
                 "loop" => prefs.looping = value.parse().unwrap_or(prefs.looping),
                 "shuffle" => prefs.shuffled = value.parse().unwrap_or(prefs.shuffled),
                 "subfolders" => prefs.subfolders = value.parse().unwrap_or(prefs.subfolders),
+                "restore_on_startup" => prefs.restore_on_startup = value.parse().unwrap_or(prefs.restore_on_startup),
+                "append_dropped_folders" => prefs.append_dropped_folders = value.parse().unwrap_or(prefs.append_dropped_folders),
                 "session" => {
                     prefs.session = match value {
                         "empty" => Some(Session::Empty),
@@ -123,8 +129,9 @@ impl Preferences {
             let mut file = fs::File::create(&temp)?;
             writeln!(
                 file,
-                "interval={}\nloop={}\nshuffle={}\nsubfolders={}\ncrossfade={}\nsmooth_scaling={}",
-                self.interval, self.looping, self.shuffled, self.subfolders, self.crossfade, self.smooth_scaling
+                "interval={}\nloop={}\nshuffle={}\nsubfolders={}\ncrossfade={}\nsmooth_scaling={}\nrestore_on_startup={}\nappend_dropped_folders={}",
+                self.interval, self.looping, self.shuffled, self.subfolders, self.crossfade, self.smooth_scaling,
+                self.restore_on_startup, self.append_dropped_folders
             )?;
             for folder in &self.recent {
                 write_path(&mut file, "folder", folder)?;
@@ -178,6 +185,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_and_invalid_settings_keep_existing_defaults() {
+        for data in ["interval=17\nsubfolders=true", "restore_on_startup=invalid\nappend_dropped_folders=invalid"] {
+            let prefs = Preferences::parse(data);
+            assert!(prefs.restore_on_startup);
+            assert!(!prefs.append_dropped_folders);
+        }
+    }
+
+    #[test]
     fn saves_latest_preferences_and_unicode_recent_folders() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -205,6 +221,8 @@ mod tests {
         prefs.looping = false;
         prefs.shuffled = true;
         prefs.subfolders = true;
+        prefs.restore_on_startup = false;
+        prefs.append_dropped_folders = true;
         prefs.save_to(&file).unwrap();
 
         let restored = Preferences::parse(&fs::read_to_string(file).unwrap());
@@ -212,6 +230,8 @@ mod tests {
         assert_eq!(restored.recent.len(), MAX_RECENT);
         assert_eq!(restored.recent[0], latest);
         assert_eq!(restored.interval, 17);
+        assert!(!restored.restore_on_startup);
+        assert!(restored.append_dropped_folders);
         assert!(restored.crossfade && restored.smooth_scaling);
         assert_eq!(Preferences::parse("interval=3601").interval, 5);
         assert!(matches!(restored.session, Some(Session::Photos(paths)) if paths == slides));

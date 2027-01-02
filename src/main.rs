@@ -40,10 +40,16 @@ const INTERVALS: [u64; 4] = [3, 5, 10, 30];
 
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
-type FolderScan = mpsc::Receiver<std::io::Result<Vec<PathBuf>>>;
+struct ScannedFolders {
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    errors: Vec<String>,
+}
+
+type FolderScan = mpsc::Receiver<ScannedFolders>;
 
 struct PendingFolder {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     result: FolderScan,
     append: bool,
 }
@@ -117,16 +123,20 @@ impl App {
     }
 
     fn scan_folder(&mut self, path: PathBuf, append: bool) {
+        self.scan_folders(vec![path], append);
+    }
+
+    fn scan_folders(&mut self, paths: Vec<PathBuf>, append: bool) {
+        let mut seen = HashSet::new();
+        let paths: Vec<_> = paths.into_iter().filter_map(|path| std::path::absolute(path).ok())
+            .filter(|path| seen.insert(path.clone())).collect();
+        if paths.is_empty() {
+            self.status = "Could not open folder.".into();
+            return;
+        }
         self.scanning = None;
-        let path = match std::path::absolute(path) {
-            Ok(path) => path,
-            Err(error) => {
-                self.status = format!("Could not open folder: {error}");
-                return;
-            }
-        };
         let (send, receive) = mpsc::channel();
-        let scan_path = path.clone();
+        let scan_paths = paths.clone();
         let subfolders = self.preferences.subfolders;
         self.playing = false;
         self.status = "Scanning folder…".into();
@@ -135,9 +145,20 @@ impl App {
         if let Some(shuffle) = &mut self.shuffle { shuffle.reject(); }
         if let Some(index) = self.shown { self.index = index; }
         std::thread::spawn(move || {
-            let _ = send.send(photos::folder(&scan_path, subfolders));
+            let mut scanned = ScannedFolders { folders: Vec::new(), files: Vec::new(), errors: Vec::new() };
+            let mut seen = HashSet::new();
+            for path in scan_paths {
+                match photos::folder(&path, subfolders) {
+                    Ok(files) => {
+                        scanned.folders.push(path);
+                        scanned.files.extend(files.into_iter().filter(|file| seen.insert(file.clone())));
+                    }
+                    Err(error) => scanned.errors.push(format!("{}: {error}", path.display())),
+                }
+            }
+            let _ = send.send(scanned);
         });
-        self.scanning = Some(PendingFolder { path, result: receive, append });
+        self.scanning = Some(PendingFolder { paths, result: receive, append });
     }
 
     fn poll_folder(&mut self) -> bool {
@@ -145,25 +166,34 @@ impl App {
         let result = match scan.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err(std::io::Error::other("Folder scan stopped"))
-            }
+            Err(mpsc::TryRecvError::Disconnected) => ScannedFolders {
+                folders: Vec::new(), files: Vec::new(), errors: vec!["Folder scan stopped".into()],
+            },
         };
-        let PendingFolder { path, append, .. } = self.scanning.take().unwrap();
-        match result {
-            Ok(files) => {
-                let empty = files.is_empty();
-                if append && !self.files.is_empty() {
-                    self.append_photos(files);
-                } else {
-                    self.open_photos(files, Some(path.clone()));
-                }
-                self.preferences.remember(path);
-                if empty { self.status = "This folder has no JPEG, PNG, or BMP photos.".into(); }
-                self.save_session();
-            }
-            Err(error) => self.status = format!("Could not open folder: {error}"),
+        let PendingFolder { append, .. } = self.scanning.take().unwrap();
+        let ScannedFolders { folders, files, errors } = result;
+        if folders.is_empty() {
+            // Retain the existing slideshow if every requested folder failed.
+            if self.shown.is_none() && !self.files.is_empty() { self.request(); }
+            else { self.refresh_thumbs(); }
+            self.status = format!("Could not open folder: {}", errors.join("; "));
+            return true;
         }
+        let empty = files.is_empty();
+        if append && !self.files.is_empty() {
+            self.append_photos(files);
+        } else {
+            let single = (folders.len() == 1).then(|| folders[0].clone());
+            self.open_photos(files, single);
+        }
+        for path in folders.into_iter().rev() {
+            self.preferences.remember(path);
+        }
+        if empty { self.status = "Selected folders have no JPEG, PNG, or BMP photos.".into(); }
+        if !errors.is_empty() {
+            self.status = format!("Some folders could not be opened: {}", errors.join("; "));
+        }
+        self.save_session();
         true
     }
 
@@ -225,21 +255,21 @@ impl App {
     }
 
     fn open_drop(&mut self, paths: Vec<PathBuf>) -> bool {
-        let mut folder = None;
+        let mut folders = Vec::new();
         let mut photos = Vec::new();
         let mut seen = HashSet::new();
         for path in paths {
             if photos::supported_path(&path) && path.is_file() {
                 if seen.insert(path.clone()) { photos.push(path); }
-            } else if folder.is_none() && path.is_dir() {
-                folder = Some(path);
+            } else if path.is_dir() {
+                folders.push(path);
             }
         }
         if !photos.is_empty() {
             self.open_photos(photos, None);
             return true;
-        } else if let Some(folder) = folder {
-            self.set_folder(folder);
+        } else if !folders.is_empty() {
+            self.scan_folders(folders, self.preferences.append_dropped_folders);
         } else {
             self.status = "Drop a folder or JPEG, PNG, or BMP photos.".into();
         }
@@ -257,11 +287,12 @@ impl App {
         self.save_preferences();
     }
 
-    fn restore_session(&mut self, override_folder: Option<PathBuf>) {
-        if let Some(path) = override_folder {
-            self.set_folder(path);
+    fn restore_session(&mut self, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            if self.open_drop(paths) { self.save_session(); }
             return;
         }
+        if !self.preferences.restore_on_startup { return; }
         match self.preferences.session.take() {
             Some(Session::Folder(path)) => {
                 self.preferences.session = Some(Session::Folder(path.clone()));
@@ -282,6 +313,8 @@ impl App {
         self.preferences.interval = self.interval;
         self.preferences.looping = self.loop_slides;
         self.preferences.shuffled = self.shuffle.is_some();
+        // Unit tests must not overwrite the real user's preferences file.
+        if cfg!(test) { return; }
         if let Err(error) = self.preferences.save() {
             self.status = format!("Could not save preferences: {error}");
         }
@@ -1042,13 +1075,13 @@ unsafe fn pick_monitor(window: Handle, point: Point) {
 }
 
 unsafe fn settings(window: Handle, action: Action) {
-    let (interval, crossfade, looping, shuffled, subfolders, has_slideshow, can_save, can_move, recent, mut point) = APP.with(|state| {
+    let (interval, crossfade, looping, shuffled, subfolders, restore_on_startup, append_dropped_folders, has_slideshow, can_save, can_move, recent, mut point) = APP.with(|state| {
         let state = state.borrow();
         let app = state.as_ref().unwrap();
         let layout = Layout::new(client(window), dpi(window), app);
         let bounds = layout.controls.iter().find(|(item, _)| *item == action)
             .map(|(_, bounds)| *bounds).unwrap_or_default();
-        (app.interval, app.preferences.crossfade, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, !app.files.is_empty() || app.scanning.is_some(),
+        (app.interval, app.preferences.crossfade, app.loop_slides, app.shuffle.is_some(), app.preferences.subfolders, app.preferences.restore_on_startup, app.preferences.append_dropped_folders, !app.files.is_empty() || app.scanning.is_some(),
             !app.files.is_empty() && app.scanning.is_none(),
             app.shown.filter(|_| !app.loading && app.scanning.is_none()).map(|index| (index > 0, index + 1 < app.files.len())),
             app.preferences.recent.clone(), Point { x: bounds.left, y: bounds.bottom })
@@ -1068,6 +1101,8 @@ unsafe fn settings(window: Handle, action: Action) {
         AppendMenuW(menu, if looping { 8 } else { 0 }, 5, wide("Loop slideshow").as_ptr());
         AppendMenuW(menu, if shuffled { 8 } else { 0 }, 6, wide("Shuffle slideshow").as_ptr());
         AppendMenuW(menu, if subfolders { 8 } else { 0 }, 7, wide("Include subfolders").as_ptr());
+        AppendMenuW(menu, if restore_on_startup { 8 } else { 0 }, 28, wide("Restore last slideshow on startup").as_ptr());
+        AppendMenuW(menu, if append_dropped_folders { 8 } else { 0 }, 29, wide("Append dropped folders (unchecked: replace)").as_ptr());
         AppendMenuW(menu, if has_slideshow { 0 } else { 1 }, 9, wide("Clear slideshow").as_ptr());
         AppendMenuW(menu, 0x800, 0, null());
         AppendMenuW(menu, if crossfade { 8 } else { 0 }, 26, wide("Fullscreen crossfade").as_ptr());
@@ -1120,6 +1155,8 @@ unsafe fn settings(window: Handle, action: Action) {
                 app.reset_timer();
             }
             26 => app.preferences.crossfade = !app.preferences.crossfade,
+            28 => app.preferences.restore_on_startup = !app.preferences.restore_on_startup,
+            29 => app.preferences.append_dropped_folders = !app.preferences.append_dropped_folders,
             5 => app.loop_slides = !app.loop_slides,
             6 => {
                 if app.shuffle.is_some() {
@@ -1130,9 +1167,9 @@ unsafe fn settings(window: Handle, action: Action) {
             }
             7 => {
                 app.preferences.subfolders = !app.preferences.subfolders;
-                let pending = app.scanning.as_ref().map(|scan| (scan.path.clone(), scan.append))
-                    .or_else(|| app.active_folder.clone().map(|path| (path, false)));
-                if let Some((path, append)) = pending { app.scan_folder(path, append); }
+                let pending = app.scanning.as_ref().map(|scan| (scan.paths.clone(), scan.append))
+                    .or_else(|| app.active_folder.clone().map(|path| (vec![path], false)));
+                if let Some((paths, append)) = pending { app.scan_folders(paths, append); }
             }
             23 | 24 => {
                 app.move_slide(if command == 23 { -1 } else { 1 });
@@ -1545,7 +1582,7 @@ fn main() {
                 wide("Another Photo Slideshow Viewer").as_ptr(), 0x10);
         } else {
             let mut app = App::new(Preferences::load());
-            app.restore_session(std::env::args_os().nth(1).map(PathBuf::from));
+            app.restore_session(std::env::args_os().skip(1).map(PathBuf::from).collect());
             APP.with(|state| *state.borrow_mut() = Some(app));
             let screen_dpi = dpi(window);
             let d = |n| n * screen_dpi / 96;
@@ -1699,10 +1736,96 @@ mod playback_tests {
         prefs.remember(PathBuf::from(r"C:\Two"));
         prefs.session = Some(Session::Photos(slides.clone()));
         let mut app = App::new(prefs);
-        app.restore_session(None);
+        app.restore_session(Vec::new());
         assert_eq!(app.files, slides);
         assert!(app.scanning.is_none());
         assert!(!app.playing);
+    }
+
+    #[test]
+    fn disabled_startup_restore_preserves_history_and_accepts_explicit_paths() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("slideshow-startup-{stamp}"));
+        std::fs::create_dir(&root).unwrap();
+        let photo = root.join("explicit.bmp");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])).save(&photo).unwrap();
+        let mut prefs = Preferences::default();
+        prefs.restore_on_startup = false;
+        prefs.remember(root.clone());
+        prefs.session = Some(Session::Photos(vec![photo.clone()]));
+        let mut app = App::new(prefs);
+        app.restore_session(Vec::new());
+        assert!(app.files.is_empty() && app.scanning.is_none());
+        assert_eq!(app.preferences.recent, [root.clone()]);
+        assert!(matches!(&app.preferences.session, Some(Session::Photos(paths)) if paths == &vec![photo.clone()]));
+        app.restore_session(vec![photo.clone()]);
+        wait_for_photo(&mut app);
+        assert_eq!(app.files, [photo.clone()]);
+        assert_eq!(app.shown, Some(0));
+        let mut app = App::new(app.preferences);
+        app.restore_session(vec![root.clone()]);
+        wait_for_scan(&mut app);
+        assert_eq!(app.files, [photo]);
+        assert_eq!(app.active_folder.as_ref(), Some(&root));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn wait_for_scan(app: &mut App) {
+        let timeout = Instant::now() + Duration::from_secs(10);
+        while app.scanning.is_some() && Instant::now() < timeout {
+            app.poll_folder();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.scanning.is_none(), "Folder scan did not finish");
+    }
+
+    #[test]
+    fn folder_drops_append_or_replace_multiple_folders_without_duplicates() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("slideshow-folders-{stamp}"));
+        let a = root.join("a");
+        let b = root.join("b");
+        let nested = b.join("nested");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        let first = a.join("1.bmp");
+        let second = b.join("2.bmp");
+        let third = nested.join("3.bmp");
+        for file in [&first, &second, &third] {
+            image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])).save(file).unwrap();
+        }
+        let mut app = App::new(Preferences::default());
+        app.open_drop(vec![a.clone()]);
+        wait_for_scan(&mut app);
+        wait_for_photo(&mut app);
+        assert_eq!(app.files, [first.clone()]);
+        app.preferences.append_dropped_folders = true;
+        app.preferences.subfolders = true;
+        app.open_drop(vec![b.clone(), nested.clone(), a.clone(), b.clone()]);
+        wait_for_scan(&mut app);
+        assert_eq!(app.files, [first.clone(), second.clone(), third.clone()]);
+        assert_eq!(app.shown, Some(0));
+        assert!(app.active_folder.is_none());
+        app.scan_folders(vec![root.join("missing")], false);
+        wait_for_scan(&mut app);
+        assert_eq!(app.files.len(), 3);
+        assert!(app.status.contains("Could not open folder"));
+        app.preferences.append_dropped_folders = false;
+        app.preferences.subfolders = false;
+        app.open_drop(vec![b.clone(), a.clone()]);
+        wait_for_scan(&mut app);
+        assert_eq!(app.files, [second.clone(), first.clone()]);
+        app.open_drop(vec![third.clone(), a]);
+        assert_eq!(app.files, [third]);
+        app.open_photos(Vec::new(), None);
+        app.preferences.append_dropped_folders = true;
+        app.open_drop(vec![b]);
+        wait_for_scan(&mut app);
+        wait_for_photo(&mut app);
+        assert_eq!(app.files, [second]);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
