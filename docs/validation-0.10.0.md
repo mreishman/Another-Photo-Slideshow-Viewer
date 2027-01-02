@@ -72,6 +72,7 @@ Remaining manual checks: actual Explorer gestures/menu interaction and separate 
 User-reported testing of the development build:
 
 - **Passed:** loaded a gallery of 1,407 images successfully.
+- **Passed:** previous pictures from the last session loaded successfully on restart (user report; exact order and disabled-restore behavior not separately reported).
 - **Passed:** switched between two physical monitors with 100% and 150% display scaling without reported problems.
 
 Exact build SHA, OS version, hardware, image formats/resolutions, elapsed time, working set, and whether monitor switching was windowed or fullscreen were not supplied. These are qualitative hands-on results, not measured benchmarks. They complement the passing automated tests; they do not establish real-world 10,000-image performance or all physical DPI and accessibility configurations.
@@ -80,7 +81,7 @@ Record the Windows version, CPU, RAM, disk type, display resolution/DPI, build c
 
 | Scenario | Expected result | Result |
 | --- | --- | --- |
-| Restore setting checked; restart with several folders or a saved playlist | Previous photo set and order restored | Pending |
+| Restore setting checked; restart | Previous photos restored | Passed (user report); exact order and multi-folder/playlist-specific manual cases not separately reported |
 | Restore unchecked; restart | Empty viewer; recent folders retained | Pending |
 | Restore unchecked; start with an explicit folder or photos | Explicit paths open | Pending |
 | Append checked; drop two folders including overlapping subfolders | Existing photos retained in order; duplicate paths skipped | Pending |
