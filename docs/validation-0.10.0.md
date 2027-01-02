@@ -19,6 +19,23 @@ The ordinary suite tests startup settings defaults and round-trip persistence, e
 - [Settings and folder-drop implementation](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/actions/runs/53233059961): Windows tests and release build passed.
 - [Large-collection regression checks](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/actions/runs/53233239907): Windows tests and release build passed. The opt-in benchmark was not executed by these initial runs.
 
+### Synthetic benchmark results — 2027-01-02 (UTC)
+
+[Windows CI run 53236389919](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/actions/runs/53236389919), commit `e3ed5ff`: 21 ordinary tests passed, release build passed, separate release-mode benchmark passed (1 test). Runner: Windows Server 2025 Datacenter build 26100, AMD EPYC 9V74 (4 logical processors exposed), 16 GiB RAM.
+
+| Metric | 1,000 photos | 10,000 photos |
+| --- | ---: | ---: |
+| Folder scan | 11 ms | 21 ms |
+| First photo (including scan) | 16 ms | 26 ms |
+| Median navigation | 10 ms | 10 ms |
+| Worst navigation | 11 ms | 10 ms |
+| Grouped date sort | 18 ms | 184 ms |
+| Working set after scan | 8,100 KiB | 11,488 KiB |
+| Working set after restore | 8,292 KiB | 12,664 KiB |
+| Cumulative process peak working set | 8,352 KiB | 13,404 KiB |
+
+The test uses tiny 16×12 BMP fixtures; the navigation timing includes polling sleeps, and the process peak for the second case is cumulative. Disk type was not captured. These results verify synthetic collection behavior, not representative high-resolution decoding, actual Windows desktop responsiveness, Windows 10/11 client compatibility or physical monitor behavior. No performance blocker was observed in this synthetic run.
+
 ## Manual Windows validation
 
 Record the Windows version, CPU, RAM, disk type, display resolution/DPI, build commit, image mix and collection size. Use personal copies or generated photos, never irreplaceable originals.
