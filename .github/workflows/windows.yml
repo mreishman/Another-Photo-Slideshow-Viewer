@@ -24,6 +24,18 @@ jobs:
         run: cargo +stable test --locked --all-targets
       - name: Build release executable
         run: cargo +stable build --locked --release
+      - name: Large-folder synthetic benchmark
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
+          cargo +stable test --locked --release large_folder_release_benchmark -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Large-folder benchmark failed.' }
+      - name: Full-resolution synthetic decode
+        run: cargo +stable test --locked --release full_resolution_decode_benchmark -- --ignored --nocapture
+      - name: Native Win32 window smoke test
+        run: cargo +stable test --locked --release native_window_smoke_test -- --ignored --nocapture
 
   release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -64,6 +76,11 @@ jobs:
           $exe = "target/x86_64-pc-windows-msvc/release/$($package.name).exe"
           $zip = "$($package.name)-$tag-windows-x64.zip"
           Compress-Archive -LiteralPath $exe, 'README.md', 'LICENSE' -DestinationPath $zip
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --generate-notes
+          $notes = "docs/releases/$tag.md"
+          if (Test-Path -LiteralPath $notes) {
+            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --notes-file $notes
+          } else {
+            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --generate-notes
+          }
           if ($LASTEXITCODE -ne 0) { throw "Could not publish $tag." }
 

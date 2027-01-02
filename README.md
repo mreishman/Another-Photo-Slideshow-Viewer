@@ -10,7 +10,7 @@ Use 64-bit Windows 10 or 11, current stable Rust, and the Visual Studio C++ Buil
 cargo run --release
 ```
 
-Pass a folder on the command line to open it immediately:
+Pass a folder or supported photo paths on the command line to open them immediately (overrides startup restoration):
 
 ```powershell
 cargo run --release -- "C:\Photos"
@@ -48,8 +48,15 @@ the viewer opens the selected photos. Photo drops do not change recent folders.
 
 Settings lists the last
 five folders and offers **Include subfolders**, which is off by default.
-The viewer restores the last slideshow at startup unless you pass a folder on
-the command line. Combined folders, dropped photos, and playlists restore from
+**Restore last slideshow on startup** is enabled by default. Uncheck it to start
+with an empty viewer while retaining recent folders; explicit command-line
+folders or photo paths still open.
+**Append dropped folders (unchecked: replace)** is disabled by default. Enable it
+to append folder drops to the current slideshow without repeating identical
+photo paths. Multiple folders dropped together are processed in drop order;
+Include subfolders applies. Dropped photo files still replace the slideshow
+and take precedence over folders when both are dropped together. Explicit
+Open folder and Add folders commands are unaffected. Combined folders, dropped photos, and playlists restore from
 their saved photo paths in slide order. A single opened folder is scanned again. Slide interval, looping, shuffle, and subfolder preferences are
 saved for the current Windows user.
 

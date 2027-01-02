@@ -1,6 +1,6 @@
 # Roadmap
 
-Current stable release: **0.9.0**. The 1.0 plan is incremental and quality-gated. Dates are not committed.
+Current release target: **0.10.0** (see [published releases](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/releases/latest) for availability). The 1.0 plan is incremental and quality-gated. Dates are not committed.
 
 ## Product principles
 
@@ -56,22 +56,22 @@ Current stable release: **0.9.0**. The 1.0 plan is incremental and quality-gated
 - Center Previous, Play/Pause, and Next in the playback bar. Make Play/Pause prominent and group the slide count, duration, and fullscreen controls on the right.
 - Use a floating fullscreen playback bar that appears on pointer movement or keyboard navigation. Keep **Exit fullscreen** labeled and Esc available.
 - Improve keyboard and screen-reader access.
-- Check layout geometry at 100%, 125%, 150%, and 200% scaling. Hands-on testing across mixed-DPI monitors remains open.
+- Check layout geometry at 100%, 125%, 150%, and 200% scaling. Hands-on 100%/150% monitor switching passed during 0.10.0 validation; broader checks are tracked below.
 
-## Pre-release milestones and official launch
-
-### 0.10.0 — Slideshow settings (planned)
+### 0.10.0 — Slideshow settings (implemented)
 
 Startup restore or empty; folder drop append or replace; large-folder and outstanding mixed-DPI/multi-monitor testing. Preserve existing defaults and multi-folder restoration.
 
 - Tickets: [#12](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/12), [#13](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/13), [#14](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/14), [#15](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/15)
-- Prerequisites: 0.9.0.
+- Validation: [0.10.0 report](docs/validation-0.10.0.md) — 25 automated tests passed; user confirmed 1,407-photo gallery load, startup restoration and 100%/150% monitor switching. Outstanding manual coverage carried forward to #61, #19, #32 and #42; no untested case is marked passed.
+
+## Pre-release milestones and official launch
 
 ### 0.11.0 — Windows packaging (planned)
 
 Dedicated multi-resolution app icon for executable/window/taskbar/shortcuts; installer with Start menu and optional desktop shortcut, clean uninstall and upgrades; retain portable ZIP.
 
-- Tickets: [#16](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/16), [#17](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/17)
+- Tickets: [#16](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/16), [#17](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/17), [#61](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/61) (remaining hands-on regression checks)
 - Prerequisites: 0.10.0.
 
 ### 0.12.0 — Performance (planned)
@@ -111,9 +111,9 @@ Opt-in autoplay/fullscreen startup, remembered monitor, hide cursor/controls, sa
 
 ### 0.17.0 — Photo browsing (planned)
 
-Adjustable thumbnails, natural/date/size/type sorting, format/orientation filters, recursive folder tree, multi-select and remove from slideshow, playlist drag reorder, read-only metadata and information panel.
+Responsive photo gallery and bottom filmstrip: calculate visible grid rows/columns and filmstrip thumbnail count from available window space and per-monitor DPI. Provide independent persistent Small/Medium/Large and bounded custom thumbnail sizes. Preserve selected photo and browsing anchor during resize, update pagination and scrollbar ranges, keep accessible native controls and decode/cache only visible thumbnails with bounded prefetch. Also add natural/date/size/type sorting, format/orientation filters, recursive folder tree, multi-select and remove from slideshow, playlist drag reorder, read-only metadata and information panel.
 
-- Tickets: [#28](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/28), [#29](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/29), [#30](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/30)
+- Tickets: [#28](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/28), [#29](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/29), [#30](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/30), [#59](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/59) (responsive gallery), [#60](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/60) (responsive filmstrip)
 - Prerequisites: 0.12.0, 0.14.0.
 
 ### 0.18.0 — Appearance and accessibility (planned)
