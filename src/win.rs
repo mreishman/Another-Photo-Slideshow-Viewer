@@ -9,7 +9,7 @@ pub const WINDOW_STYLE: u32 = 0x00CF0000;
 pub struct Point { pub x: i32, pub y: i32 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 impl Rect {
     pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
@@ -36,6 +36,12 @@ pub struct Message {
 }
 
 #[repr(C)]
+pub struct DrawItem {
+    pub kind: u32, pub id: u32, pub item: u32, pub action: u32, pub state: u32,
+    pub window: Handle, pub dc: Handle, pub bounds: Rect, pub data: usize,
+}
+
+#[repr(C)]
 pub struct Paint {
     pub dc: Handle, pub erase: i32, pub area: Rect, pub restore: i32,
     pub update: i32, pub reserved: [u8; 32],
@@ -44,6 +50,12 @@ pub struct Paint {
 #[repr(C)]
 pub struct Monitor {
     pub size: u32, pub bounds: Rect, pub work: Rect, pub flags: u32,
+}
+
+#[repr(C)]
+pub struct NamedMonitor {
+    pub monitor: Monitor,
+    pub device: [u16; 32],
 }
 
 #[repr(C)]
@@ -85,6 +97,15 @@ extern "system" {
         x: i32, y: i32, w: i32, h: i32, parent: Handle, menu: Handle, instance: Handle,
         param: Handle) -> Handle;
     pub fn DefWindowProcW(w: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+    pub fn SendMessageW(window: Handle, msg: u32, wp: usize, lp: isize) -> isize;
+    pub fn IsWindowEnabled(window: Handle) -> i32;
+    pub fn EnableWindow(window: Handle, enabled: i32) -> i32;
+    pub fn GetFocus() -> Handle;
+    pub fn SetWindowTextW(window: Handle, text: *const u16) -> i32;
+    pub fn GetWindowRect(window: Handle, rect: *mut Rect) -> i32;
+    pub fn MapWindowPoints(from: Handle, to: Handle, points: *mut Point, count: u32) -> i32;
+    pub fn SetFocus(window: Handle) -> Handle;
+    pub fn GetWindowTextW(window: Handle, text: *mut u16, max: i32) -> i32;
     pub fn ShowWindow(w: Handle, command: i32) -> i32;
     pub fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
     pub fn GetMessageW(msg: *mut Message, w: Handle, low: u32, high: u32) -> i32;
@@ -108,6 +129,13 @@ extern "system" {
     pub fn SetWindowPlacement(w: Handle, placement: *const Placement) -> i32;
     pub fn SetWindowPos(w: Handle, insert: Handle, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
     pub fn MonitorFromWindow(w: Handle, flags: u32) -> Handle;
+    pub fn EnumDisplayMonitors(dc: Handle, clip: *const Rect,
+        callback: unsafe extern "system" fn(Handle, Handle, *const Rect, isize) -> i32, data: isize) -> i32;
+    pub fn DialogBoxIndirectParamW(instance: Handle, template: *const u32,
+        parent: Handle, proc: Proc, data: isize) -> isize;
+    pub fn EndDialog(dialog: Handle, result: isize) -> i32;
+    pub fn SetDlgItemInt(dialog: Handle, id: i32, value: u32, signed: i32) -> i32;
+    pub fn GetDlgItemInt(dialog: Handle, id: i32, translated: *mut i32, signed: i32) -> u32;
     pub fn GetMonitorInfoW(monitor: Handle, info: *mut Monitor) -> i32;
     pub fn SetProcessDpiAwarenessContext(context: Handle) -> i32;
     pub fn GetDpiForWindow(w: Handle) -> u32;
@@ -124,6 +152,8 @@ extern "system" {
     pub fn SaveDC(dc: Handle) -> i32;
     pub fn RestoreDC(dc: Handle, saved: i32) -> i32;
     pub fn IntersectClipRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32) -> i32;
+    pub fn GetStockObject(index: i32) -> Handle;
+    pub fn RoundRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32, width: i32, height: i32) -> i32;
     pub fn CreateSolidBrush(color: u32) -> Handle;
     pub fn DeleteObject(object: Handle) -> i32;
     pub fn CreateCompatibleDC(dc: Handle) -> Handle;
@@ -133,6 +163,7 @@ extern "system" {
     pub fn BitBlt(dst: Handle, x: i32, y: i32, w: i32, h: i32, src: Handle, sx: i32, sy: i32, op: u32) -> i32;
     pub fn StretchDIBits(dc: Handle, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32,
         sw: i32, sh: i32, bits: *const c_void, header: *const Bitmap, usage: u32, op: u32) -> i32;
+    pub fn SetBrushOrgEx(dc: Handle, x: i32, y: i32, previous: *mut Point) -> i32;
     pub fn SetStretchBltMode(dc: Handle, mode: i32) -> i32;
     pub fn SetBkMode(dc: Handle, mode: i32) -> i32;
     pub fn SetTextColor(dc: Handle, color: u32) -> u32;
@@ -162,3 +193,43 @@ extern "system" {
     pub fn DwmSetWindowAttribute(w: Handle, attr: u32, value: *const c_void, size: u32) -> i32;
 }
 
+
+#[repr(C)]
+pub struct OpenFileName {
+    pub size: u32,
+    pub owner: Handle,
+    pub instance: Handle,
+    pub filter: *const u16,
+    pub custom_filter: *mut u16,
+    pub max_custom_filter: u32,
+    pub filter_index: u32,
+    pub file: *mut u16,
+    pub max_file: u32,
+    pub file_title: *mut u16,
+    pub max_file_title: u32,
+    pub initial_dir: *const u16,
+    pub title: *const u16,
+    pub flags: u32,
+    pub file_offset: u16,
+    pub extension_offset: u16,
+    pub default_extension: *const u16,
+    pub data: isize,
+    pub hook: Handle,
+    pub template: *const u16,
+    pub reserved: Handle,
+    pub reserved_flags: u32,
+    pub flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(options: *mut OpenFileName) -> i32;
+    pub fn GetSaveFileNameW(options: *mut OpenFileName) -> i32;
+    pub fn CommDlgExtendedError() -> u32;
+}
+
+#[link(name = "msimg32")]
+extern "system" {
+    pub fn AlphaBlend(dst: Handle, x: i32, y: i32, w: i32, h: i32,
+        src: Handle, sx: i32, sy: i32, sw: i32, sh: i32, blend: u32) -> i32;
+}
