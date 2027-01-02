@@ -1829,6 +1829,110 @@ mod playback_tests {
     }
 
     #[test]
+    fn large_collections_keep_grid_pages_and_filmstrip_bounded() {
+        for count in [1_000, 10_000] {
+            let mut app = App::new(Preferences::default());
+            app.files = (0..count).map(|index| {
+                PathBuf::from(format!(r"C:\Photos\folder-{}\photo-{index:05}.bmp", index / 100))
+            }).collect();
+            app.browser.grid = true;
+            app.browser.group_by_folder = true;
+            app.browser.rebuild(&app.files);
+            assert_eq!(app.browser.results.len(), count);
+            let mut visited = Vec::with_capacity(count);
+            for page in 0..app.browser.page_count() {
+                app.browser.page_index = page;
+                let visible = app.browser.visible();
+                assert!(!visible.is_empty() && visible.len() <= browser::PAGE);
+                assert!(visible.iter().all(|&i| app.files[i].parent() == app.files[visible[0]].parent()));
+                visited.extend_from_slice(visible);
+            }
+            visited.sort_unstable();
+            assert_eq!(visited, (0..count).collect::<Vec<_>>());
+            app.browser.query = "photo-000".into();
+            app.browser.filter(&app.files);
+            assert_eq!(app.browser.results.len(), 100);
+
+            app.browser.grid = false;
+            let track = Rect::new(0, 0, 600, 12);
+            seek_thumbnails(&mut app, track, track.right);
+            assert_eq!(app.first_thumb(), count - 5);
+            seek_thumbnails(&mut app, track, track.left);
+            assert_eq!(app.first_thumb(), 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "Creates 1,000 and 10,000 real image files; run explicitly for release validation"]
+    fn large_folder_release_benchmark() {
+        for count in [1_000, 10_000] {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().join(format!("slideshow-large-{}-{stamp}", std::process::id()));
+            let a = root.join("a");
+            let b = root.join("b");
+            std::fs::create_dir_all(&a).unwrap();
+            std::fs::create_dir_all(&b).unwrap();
+            let fixture = root.join("fixture.bmp");
+            image::RgbImage::from_pixel(16, 12, image::Rgb([10, 20, 30])).save(&fixture).unwrap();
+            let bytes = std::fs::read(fixture).unwrap();
+            for i in 0..count {
+                let folder = if i < count / 2 { &a } else { &b };
+                std::fs::write(folder.join(format!("photo-{i:05}.bmp")), &bytes).unwrap();
+            }
+            let mut app = App::new(Preferences::default());
+            let scan = Instant::now();
+            app.scan_folders(vec![a, b], false);
+            let timeout = Instant::now() + Duration::from_secs(120);
+            while app.scanning.is_some() && Instant::now() < timeout {
+                app.poll_folder();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.scanning.is_none(), "Large-folder scan timed out");
+            assert_eq!(app.files.len(), count);
+            let scan_ms = scan.elapsed().as_millis();
+            wait_for_photo(&mut app);
+            assert_eq!(app.shown, Some(0));
+            let navigation = Instant::now();
+            assert!(app.step(1));
+            wait_for_photo(&mut app);
+            assert_eq!(app.shown, Some(1));
+            let navigation_ms = navigation.elapsed().as_millis();
+            app.placement = Some((unsafe { zeroed() }, 0));
+            app.playing = true;
+            app.deadline = Instant::now();
+            app.tick();
+            wait_for_photo(&mut app);
+            assert_eq!(app.shown, Some(2));
+            app.playing = false;
+            app.placement = None;
+            app.browser.grid = true;
+            app.browser.by_date = true;
+            app.browser.group_by_folder = true;
+            let grid = Instant::now();
+            app.browser.rebuild(&app.files);
+            let grid_ms = grid.elapsed().as_millis();
+            assert_eq!(app.browser.results.len(), count);
+            app.browser.query = "photo-000".into();
+            app.browser.filter(&app.files);
+            assert_eq!(app.browser.results.len(), 100);
+            app.save_session();
+            let saved = app.files.clone();
+            assert!(matches!(&app.preferences.session, Some(Session::Photos(paths)) if paths == &saved));
+            app.open_photos(Vec::new(), None);
+            app.restore_session(Vec::new());
+            wait_for_photo(&mut app);
+            assert_eq!(app.files, saved);
+            println!("{count} photos: scan={scan_ms}ms next={navigation_ms}ms grouped date sort={grid_ms}ms");
+            drop(app);
+            // The background image worker may still be finishing a thumbnail read.
+            for _ in 0..50 {
+                if std::fs::remove_dir_all(&root).is_ok() || !root.exists() { break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
     fn rapid_navigation_does_not_record_unshown_photos() {
         let mut app = App::new(Preferences::default());
         app.files = (0..4).map(|index| PathBuf::from(format!("{index}.bmp"))).collect();
