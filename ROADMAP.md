@@ -111,9 +111,9 @@ Opt-in autoplay/fullscreen startup, remembered monitor, hide cursor/controls, sa
 
 ### 0.17.0 — Photo browsing (planned)
 
-Adjustable thumbnails, natural/date/size/type sorting, format/orientation filters, recursive folder tree, multi-select and remove from slideshow, playlist drag reorder, read-only metadata and information panel.
+Responsive photo gallery and bottom filmstrip: calculate visible grid rows/columns and filmstrip thumbnail count from available window space and per-monitor DPI. Provide independent persistent Small/Medium/Large and bounded custom thumbnail sizes. Preserve selected photo and browsing anchor during resize, update pagination and scrollbar ranges, keep accessible native controls and decode/cache only visible thumbnails with bounded prefetch. Also add natural/date/size/type sorting, format/orientation filters, recursive folder tree, multi-select and remove from slideshow, playlist drag reorder, read-only metadata and information panel.
 
-- Tickets: [#28](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/28), [#29](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/29), [#30](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/30)
+- Tickets: [#28](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/28), [#29](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/29), [#30](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/30), [#59](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/59) (responsive gallery), [#60](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/60) (responsive filmstrip)
 - Prerequisites: 0.12.0, 0.14.0.
 
 ### 0.18.0 — Appearance and accessibility (planned)
