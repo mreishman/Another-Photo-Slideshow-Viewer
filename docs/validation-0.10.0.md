@@ -110,4 +110,11 @@ Existing automated geometry checks cover simulated DPI scales but do not establi
 
 ## Release gate
 
-Do not bump the version or merge for publication until issues #12–15 have been verified, any blocking defects resolved, and manual results or explicit limitations recorded. Windows CI must pass for the final commit.
+0.10.0 release decision: implementation and the documented automated/hands-on baseline are accepted for this incremental release. No release-blocking defect has been reported. The user authorized finalization on 2027-01-02. Untested manual configurations are explicitly carried forward, not marked as passing:
+
+- [#61 (0.11.0)](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/61): real executable startup modes, Explorer gestures, playback and browsing, installer upgrade, physical monitor/fullscreen checks.
+- [#19 (0.12.0)](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/19): representative full-resolution 1k/10k collections, measured UI latency and memory.
+- [#32 (0.18.0)](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/32): screen-reader, focus, keyboard and physical DPI accessibility.
+- [#42 (0.23.0)](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/issues/42): final Windows client OS and hardware regression sweep.
+
+Windows CI must pass for the versioned release commit before merging; the main release workflow repeats the checks before publication.

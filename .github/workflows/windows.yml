@@ -76,6 +76,11 @@ jobs:
           $exe = "target/x86_64-pc-windows-msvc/release/$($package.name).exe"
           $zip = "$($package.name)-$tag-windows-x64.zip"
           Compress-Archive -LiteralPath $exe, 'README.md', 'LICENSE' -DestinationPath $zip
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --generate-notes
+          $notes = "docs/releases/$tag.md"
+          if (Test-Path -LiteralPath $notes) {
+            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --notes-file $notes
+          } else {
+            gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Another Photo Slideshow Viewer $tag" --generate-notes
+          }
           if ($LASTEXITCODE -ne 0) { throw "Could not publish $tag." }
 
