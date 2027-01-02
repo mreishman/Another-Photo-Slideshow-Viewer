@@ -12,7 +12,12 @@ cargo +stable build --locked --release
 cargo +stable test --locked --release large_folder_release_benchmark -- --ignored --nocapture
 ```
 
-The ordinary suite tests startup settings defaults and round-trip persistence, explicit launch paths, multiple folder drop modes and overlapping folder deduplication, and 1,000/10,000-entry grid and filmstrip behavior. The opt-in benchmark generates valid small BMP files in temporary folders and reports scan, next-photo and grouped date-sort timings; it also exercises playback and combined-session restoration. It is not a representative high-resolution image stress test.
+The ordinary suite tests startup settings defaults and round-trip persistence, explicit launch paths, multiple folder drop modes and overlapping folder deduplication, 1,000/10,000-entry grid and filmstrip behavior, and simulated DPI geometry including grouped grid and hidden fullscreen controls. Windows CI also runs the release-mode synthetic benchmark in a separate test process and records runner OS, CPU and RAM. It generates valid 16×12 BMP files and reports scan and first-photo time, median and worst latency across ten next and ten previous actions, grouped date-sort time, current working set and cumulative process peak working set. It exercises automatic fullscreen state and combined-session restoration, but is not a representative high-resolution image stress test or a physical monitor test.
+
+### Initial CI evidence
+
+- [Settings and folder-drop implementation](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/actions/runs/53233059961): Windows tests and release build passed.
+- [Large-collection regression checks](https://github.com/mreishman/Another-Photo-Slideshow-Viewer/actions/runs/53233239907): Windows tests and release build passed. The opt-in benchmark was not executed by these initial runs.
 
 ## Manual Windows validation
 

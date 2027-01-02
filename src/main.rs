@@ -1862,6 +1862,34 @@ mod playback_tests {
         }
     }
 
+    // GetProcessMemoryInfo reports the test process's working set, including
+    // the image worker. Peak is cumulative over the lifetime of this process.
+    fn benchmark_memory() -> (usize, usize) {
+        #[repr(C)]
+        struct Counters {
+            size: u32,
+            page_fault_count: u32,
+            peak_working_set: usize,
+            working_set: usize,
+            quota_peak_paged_pool: usize,
+            quota_paged_pool: usize,
+            quota_peak_nonpaged_pool: usize,
+            quota_nonpaged_pool: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> Handle;
+            fn K32GetProcessMemoryInfo(process: Handle, counters: *mut Counters, size: u32) -> i32;
+        }
+        let mut counters: Counters = unsafe { zeroed() };
+        counters.size = size_of::<Counters>() as u32;
+        let size = counters.size;
+        assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }, 0);
+        (counters.working_set, counters.peak_working_set)
+    }
+
     #[test]
     #[ignore = "Creates 1,000 and 10,000 real image files; run explicitly for release validation"]
     fn large_folder_release_benchmark() {
@@ -1892,17 +1920,32 @@ mod playback_tests {
             let scan_ms = scan.elapsed().as_millis();
             wait_for_photo(&mut app);
             assert_eq!(app.shown, Some(0));
-            let navigation = Instant::now();
-            assert!(app.step(1));
-            wait_for_photo(&mut app);
-            assert_eq!(app.shown, Some(1));
-            let navigation_ms = navigation.elapsed().as_millis();
+            let first_photo_ms = scan.elapsed().as_millis();
+            let (scan_working_set, _) = benchmark_memory();
+            let mut navigation_ms = Vec::new();
+            for target in 1..=10 {
+                let navigation = Instant::now();
+                assert!(app.step(1));
+                wait_for_photo(&mut app);
+                assert_eq!(app.shown, Some(target));
+                navigation_ms.push(navigation.elapsed().as_millis());
+            }
+            for target in (0..10).rev() {
+                let navigation = Instant::now();
+                assert!(app.step(-1));
+                wait_for_photo(&mut app);
+                assert_eq!(app.shown, Some(target));
+                navigation_ms.push(navigation.elapsed().as_millis());
+            }
+            navigation_ms.sort_unstable();
+            let median_ms = (navigation_ms[9] + navigation_ms[10]) / 2;
+            let worst_ms = navigation_ms[19];
             app.placement = Some((unsafe { zeroed() }, 0));
             app.playing = true;
             app.deadline = Instant::now();
             app.tick();
             wait_for_photo(&mut app);
-            assert_eq!(app.shown, Some(2));
+            assert_eq!(app.shown, Some(1));
             app.playing = false;
             app.placement = None;
             app.browser.grid = true;
@@ -1922,7 +1965,11 @@ mod playback_tests {
             app.restore_session(Vec::new());
             wait_for_photo(&mut app);
             assert_eq!(app.files, saved);
-            println!("{count} photos: scan={scan_ms}ms next={navigation_ms}ms grouped date sort={grid_ms}ms");
+            let (working_set, peak_working_set) = benchmark_memory();
+            println!(
+                "{count} photos: scan={scan_ms}ms first_photo={first_photo_ms}ms navigation_median={median_ms}ms navigation_worst={worst_ms}ms grouped_date_sort={grid_ms}ms working_set_after_scan={}KiB working_set_after_restore={}KiB process_peak_working_set={}KiB",
+                scan_working_set / 1024, working_set / 1024, peak_working_set / 1024
+            );
             drop(app);
             // The background image worker may still be finishing a thumbnail read.
             for _ in 0..50 {
@@ -2007,11 +2054,23 @@ mod layout_tests {
         app.files = (0..12).map(|index| PathBuf::from(format!("{index}.bmp"))).collect();
         for dpi in [96, 120, 144, 192] {
             let area = Rect::new(0, 0, 650 * dpi / 96, 390 * dpi / 96);
-            for (fullscreen, grid) in [(false, false), (false, true), (true, false)] {
+            for (fullscreen, grid, grouped, overlay) in [
+                (false, false, false, false),
+                (false, true, false, false),
+                (false, true, true, false),
+                (true, false, false, true),
+                (true, false, false, false),
+            ] {
                 app.placement = fullscreen.then(|| (unsafe { zeroed() }, 0));
                 app.browser.grid = grid;
+                app.browser.group_by_folder = grouped;
                 app.browser.rebuild(&app.files);
-                app.reveal();
+                app.overlay_until = None;
+                app.focus = None;
+                if overlay { app.reveal(); }
+                if fullscreen && !overlay {
+                    assert!(Layout::new(area, dpi, &app).controls.is_empty());
+                }
                 let layout = Layout::new(area, dpi, &app);
                 assert!(layout.controls.len() <= BUTTON_COUNT);
                 for (index, (action, rect)) in layout.controls.iter().enumerate() {

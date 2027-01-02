@@ -24,6 +24,14 @@ jobs:
         run: cargo +stable test --locked --all-targets
       - name: Build release executable
         run: cargo +stable build --locked --release
+      - name: Large-folder synthetic benchmark
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors | Format-List
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
+          cargo +stable test --locked --release large_folder_release_benchmark -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Large-folder benchmark failed.' }
 
   release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
