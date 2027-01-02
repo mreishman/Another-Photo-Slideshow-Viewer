@@ -1559,6 +1559,29 @@ unsafe extern "system" fn window_proc(window: Handle, msg: u32, wp: usize, lp: i
     0
 }
 
+// Shared by the executable and the native window smoke test.
+unsafe fn create_controls(window: Handle, instance: Handle) -> (Handle, [Handle; BUTTON_COUNT]) {
+    let screen_dpi = dpi(window);
+    let d = |n| n * screen_dpi / 96;
+    let search = CreateWindowExW(0x200, wide("EDIT").as_ptr(), null(),
+        0x40010080, d(144), d(9), d(118), d(32), window, 101usize as Handle, instance, null_mut());
+    if !search.is_null() {
+        SendMessageW(search, 0x1501, 1, wide("Search filenames").as_ptr() as isize);
+        SendMessageW(search, 0x00c5, 1023, 0);
+    }
+    let buttons = std::array::from_fn(|slot| {
+        CreateWindowExW(0, wide("BUTTON").as_ptr(), null(), 0x4001_400b,
+            0, 0, 0, 0, window, (BUTTON_BASE + slot) as Handle, instance, null_mut())
+    });
+    APP.with(|state| {
+        let mut state = state.borrow_mut();
+        let app = state.as_mut().unwrap();
+        app.search = search;
+        app.buttons = buttons;
+    });
+    (search, buttons)
+}
+
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(-4isize as Handle);
@@ -1584,24 +1607,7 @@ fn main() {
             let mut app = App::new(Preferences::load());
             app.restore_session(std::env::args_os().skip(1).map(PathBuf::from).collect());
             APP.with(|state| *state.borrow_mut() = Some(app));
-            let screen_dpi = dpi(window);
-            let d = |n| n * screen_dpi / 96;
-            let search = CreateWindowExW(0x200, wide("EDIT").as_ptr(), null(),
-                0x40010080, d(144), d(9), d(118), d(32), window, 101usize as Handle, instance, null_mut());
-            if !search.is_null() {
-                SendMessageW(search, 0x1501, 1, wide("Search filenames").as_ptr() as isize);
-                SendMessageW(search, 0x00c5, 1023, 0);
-            }
-            let buttons = std::array::from_fn(|slot| {
-                CreateWindowExW(0, wide("BUTTON").as_ptr(), null(), 0x4001_400b,
-                    0, 0, 0, 0, window, (BUTTON_BASE + slot) as Handle, instance, null_mut())
-            });
-            APP.with(|state| {
-                let mut state = state.borrow_mut();
-                let app = state.as_mut().unwrap();
-                app.search = search;
-                app.buttons = buttons;
-            });
+            let (search, buttons) = create_controls(window, instance);
             let dark = 1i32;
             DwmSetWindowAttribute(window, 20, (&dark as *const i32).cast(), 4);
             SetTimer(window, 1, 45, null_mut());
@@ -1648,7 +1654,7 @@ mod drop_tests {
         fn GlobalUnlock(memory: Handle) -> i32;
     }
 
-    fn shell_paths(paths: &[&std::path::Path]) -> Vec<PathBuf> {
+    fn shell_drop(paths: &[&std::path::Path]) -> Handle {
         // DROPFILES header followed by a double-NUL-terminated UTF-16 list.
         let header = [20u32, 0, 0, 0, 1];
         let mut names = Vec::new();
@@ -1669,8 +1675,12 @@ mod drop_tests {
                 size_of_val(names.as_slice()),
             );
             GlobalUnlock(drop);
-            dropped_paths(drop)
+            drop
         }
+    }
+
+    fn shell_paths(paths: &[&std::path::Path]) -> Vec<PathBuf> {
+        unsafe { dropped_paths(shell_drop(paths)) }
     }
 
     #[test]
@@ -1697,6 +1707,150 @@ mod drop_tests {
         assert!(app.active_folder.is_none() && !app.playing);
         drop(app);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn DestroyWindow(window: Handle) -> i32;
+    }
+
+    struct NativeWindow(Handle);
+    impl Drop for NativeWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0); }
+            APP.with(|state| *state.borrow_mut() = None);
+        }
+    }
+
+    fn await_window_photo(window: Handle) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            unsafe { SendMessageW(window, 0x0113, 1, 0); }
+            if APP.with(|state| {
+                let state = state.borrow();
+                let app = state.as_ref().unwrap();
+                app.scanning.is_none() && !app.loading
+            }) { return; }
+            assert!(Instant::now() < deadline, "Window photo/scan timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // No Explorer interaction or foreground-focus assumptions: deliver native
+    // messages directly to a real Win32 window on the current test desktop.
+    #[test]
+    #[ignore = "Creates a temporary native window and briefly enters fullscreen"]
+    fn native_window_smoke_test() {
+        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("apsv-native-{}-{stamp}", std::process::id()));
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let first = a.join("first.bmp");
+        let second = b.join("second.bmp");
+        for path in [&first, &second] {
+            image::RgbImage::from_pixel(8, 6, image::Rgb([1, 2, 3])).save(path).unwrap();
+        }
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let name = wide("APSVNativeSmokeTestWindow");
+            let class = Class {
+                style: 0, proc: window_proc, cls_extra: 0, wnd_extra: 0,
+                instance, icon: null_mut(), cursor: null_mut(), background: null_mut(),
+                menu: null(), name: name.as_ptr(),
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            APP.with(|state| *state.borrow_mut() = Some(App::new(Preferences::default())));
+            let window = NativeWindow(CreateWindowExW(0, name.as_ptr(), wide("APSV test").as_ptr(),
+                WINDOW_STYLE, 20, 20, 1000, 700, null_mut(), null_mut(), instance, null_mut()));
+            let hwnd = window.0;
+            assert!(!hwnd.is_null(), "Could not create native test window");
+            let (search, buttons) = create_controls(hwnd, instance);
+            assert!(!search.is_null() && buttons.iter().all(|button| !button.is_null()));
+            SendMessageW(hwnd, 0x0233, shell_drop(&[&a]) as usize, 0);
+            await_window_photo(hwnd);
+            APP.with(|state| {
+                let mut state = state.borrow_mut();
+                let app = state.as_mut().unwrap();
+                assert_eq!(app.files, [first.clone()]);
+                assert_eq!(app.shown, Some(0));
+                app.preferences.append_dropped_folders = true;
+            });
+            SendMessageW(hwnd, 0x0233, shell_drop(&[&b, &a]) as usize, 0);
+            await_window_photo(hwnd);
+            APP.with(|state| {
+                let state = state.borrow();
+                let app = state.as_ref().unwrap();
+                assert_eq!(app.files, [first.clone(), second.clone()]);
+                assert_eq!(app.shown, Some(0));
+            });
+            // WM_KEYDOWN uses the same keyboard handler as the main loop.
+            SendMessageW(hwnd, 0x0100, 0x27, 0);
+            await_window_photo(hwnd);
+            APP.with(|state| assert_eq!(state.borrow().as_ref().unwrap().shown, Some(1)));
+            SendMessageW(hwnd, 0x0100, 0x47, 0);
+            SetWindowTextW(search, wide("second").as_ptr());
+            APP.with(|state| {
+                let state = state.borrow();
+                let app = state.as_ref().unwrap();
+                assert!(app.browser.grid);
+                assert_eq!(app.browser.results, [1]);
+            });
+            sync_buttons(hwnd);
+            let items = APP.with(|state| {
+                let state = state.borrow();
+                let app = state.as_ref().unwrap();
+                Layout::new(client(hwnd), dpi(hwnd), app).controls.into_iter()
+                    .map(|(action, rect)| (action, rect, button_name(app, action))).collect::<Vec<_>>()
+            });
+            for (slot, (action, expected, label)) in items.iter().enumerate() {
+                assert!(button_action(BUTTON_BASE + slot) == Some(*action));
+                let mut actual = Rect::default();
+                assert_ne!(GetWindowRect(buttons[slot], &mut actual), 0);
+                MapWindowPoints(null_mut(), hwnd, (&mut actual as *mut Rect).cast(), 2);
+                assert!(actual == *expected, "Native button position differs from layout");
+                let mut chars = [0u16; 256];
+                let len = GetWindowTextW(buttons[slot], chars.as_mut_ptr(), chars.len() as i32);
+                assert_eq!(String::from_utf16_lossy(&chars[..len as usize]), *label);
+            }
+            SendMessageW(hwnd, 0x0100, 0x1b, 0);
+            APP.with(|state| assert!(!state.borrow().as_ref().unwrap().browser.grid));
+
+            let mut monitors = Vec::<(Handle, String)>::new();
+            EnumDisplayMonitors(null_mut(), null(), collect_monitor, &mut monitors as *mut _ as isize);
+            assert!(!monitors.is_empty(), "No monitor on native test desktop");
+            for selected in monitors.iter().map(|(handle, _)| *handle).chain(std::iter::once(null_mut())) {
+                APP.with(|state| state.borrow_mut().as_mut().unwrap().fullscreen_monitor = selected);
+                let actual_monitor = if selected.is_null() { MonitorFromWindow(hwnd, 2) } else { selected };
+                let mut info: Monitor = zeroed();
+                info.size = size_of::<Monitor>() as u32;
+                assert_ne!(GetMonitorInfoW(actual_monitor, &mut info), 0);
+                SendMessageW(hwnd, 0x0100, 0x7a, 0);
+                APP.with(|state| assert!(state.borrow().as_ref().unwrap().fullscreen()));
+                let mut actual = Rect::default();
+                assert_ne!(GetWindowRect(hwnd, &mut actual), 0);
+                assert!(actual == info.bounds, "Fullscreen bounds differ from selected monitor");
+                sync_buttons(hwnd);
+                APP.with(|state| {
+                    let state = state.borrow();
+                    let app = state.as_ref().unwrap();
+                    assert_eq!(button_name(app, Action::Fullscreen), "Exit fullscreen");
+                });
+                SendMessageW(hwnd, 0x0100, 0x1b, 0);
+                APP.with(|state| assert!(!state.borrow().as_ref().unwrap().fullscreen()));
+            }
+            APP.with(|state| state.borrow_mut().as_mut().unwrap().preferences.append_dropped_folders = false);
+            SendMessageW(hwnd, 0x0233, shell_drop(&[&b]) as usize, 0);
+            await_window_photo(hwnd);
+            APP.with(|state| assert_eq!(state.borrow().as_ref().unwrap().files, [second]));
+            println!("Native window smoke test: {} enumerated monitor(s), keyboard, control labels/bounds and shell drops passed", monitors.len());
+            drop(window);
+        }
+        for _ in 0..50 {
+            if fs::remove_dir_all(&root).is_ok() || !root.exists() { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -1829,6 +1983,60 @@ mod playback_tests {
     }
 
     #[test]
+    fn restart_from_disk_preserves_playlist_order_and_startup_choice() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("apsv-restart-{}-{stamp}", std::process::id()));
+        let a = root.join("a");
+        let b = root.join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let first = a.join("one.png");
+        let second = b.join("two.bmp");
+        let missing = a.join("missing.jpg");
+        for path in [&first, &second] {
+            image::RgbImage::from_pixel(8, 6, image::Rgb([10, 20, 30])).save(path).unwrap();
+        }
+        let ordered = vec![missing, second.clone(), first.clone()];
+        let playlist_file = root.join("session.apsv");
+        playlist::save(&playlist_file, &ordered).unwrap();
+        let prefs_file = root.join("preferences.txt");
+        let mut app = App::new(Preferences::default());
+        app.preferences.remember(a.clone());
+        app.preferences.remember(b.clone());
+        app.open_photos(playlist::load(&playlist_file).unwrap(), None);
+        app.save_session();
+        app.preferences.save_to(&prefs_file).unwrap();
+        drop(app);
+
+        let mut app = App::new(Preferences::load_from(&prefs_file));
+        app.restore_session(Vec::new());
+        wait_for_photo(&mut app);
+        assert_eq!(app.files, ordered);
+        assert_eq!(app.shown, Some(1));
+        assert!(app.failed.contains(&0));
+        assert_eq!(app.preferences.recent, [b.clone(), a.clone()]);
+        app.preferences.restore_on_startup = false;
+        app.preferences.append_dropped_folders = true;
+        app.preferences.save_to(&prefs_file).unwrap();
+        drop(app);
+
+        let mut app = App::new(Preferences::load_from(&prefs_file));
+        app.restore_session(Vec::new());
+        assert!(app.files.is_empty() && app.scanning.is_none());
+        assert_eq!(app.preferences.recent, [b.clone(), a]);
+        assert!(app.preferences.append_dropped_folders);
+        app.restore_session(vec![second.clone()]);
+        wait_for_photo(&mut app);
+        assert_eq!(app.files, [second]);
+        assert_eq!(app.shown, Some(0));
+        drop(app);
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&root).is_ok() || !root.exists() { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
     fn large_collections_keep_grid_pages_and_filmstrip_bounded() {
         for count in [1_000, 10_000] {
             let mut app = App::new(Preferences::default());
@@ -1888,6 +2096,71 @@ mod playback_tests {
         let size = counters.size;
         assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) }, 0);
         (counters.working_set, counters.peak_working_set)
+    }
+
+    #[test]
+    #[ignore = "Generates full-resolution synthetic JPEG/PNG/BMP images; run in release mode"]
+    fn full_resolution_decode_benchmark() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("apsv-full-resolution-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let formats = [("a.jpg", 4000, 3000), ("c.png", 3840, 2160), ("d.bmp", 3000, 2000)];
+        let mut paths = Vec::new();
+        for (name, width, height) in formats {
+            let path = root.join(name);
+            let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8])
+            });
+            pixels.save(&path).unwrap();
+            paths.push(path);
+        }
+        let broken = root.join("b.jpg");
+        std::fs::write(&broken, b"corrupt image").unwrap();
+        let wait = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while app.loading && Instant::now() < deadline {
+                app.tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.loading, "Full-resolution decode timed out");
+        };
+        let mut app = App::new(Preferences::default());
+        let started = Instant::now();
+        app.set_folder(root.clone());
+        wait_for_scan(&mut app);
+        wait(&mut app);
+        assert_eq!(app.files.len(), 4);
+        assert_eq!(app.shown, Some(0));
+        assert_eq!(app.frame.as_ref().map(|f| (f.width, f.height)), Some((4000, 3000)));
+        let first_ms = started.elapsed().as_millis();
+        let started = Instant::now();
+        assert!(app.step(1));
+        wait(&mut app);
+        assert_eq!(app.shown, Some(2));
+        assert!(app.failed.contains(&1));
+        assert_eq!(app.frame.as_ref().map(|f| (f.width, f.height)), Some((3840, 2160)));
+        let png_ms = started.elapsed().as_millis();
+        let started = Instant::now();
+        assert!(app.step(1));
+        wait(&mut app);
+        assert_eq!(app.shown, Some(3));
+        assert_eq!(app.frame.as_ref().map(|f| (f.width, f.height)), Some((3000, 2000)));
+        let bmp_ms = started.elapsed().as_millis();
+        // Exercise replacement during pending decode; old worker results must
+        // not overwrite the new slide, even though both use index zero.
+        app.select(0);
+        app.open_photos(vec![paths[2].clone()], None);
+        wait(&mut app);
+        assert_eq!(app.files, [paths[2].clone()]);
+        assert_eq!(app.frame.as_ref().map(|f| (f.width, f.height)), Some((3000, 2000)));
+        assert!(app.thumbs.len() <= 5);
+        let (_, peak) = benchmark_memory();
+        println!("Full-resolution synthetic decode: first_jpeg={first_ms}ms png_after_corrupt={png_ms}ms bmp={bmp_ms}ms process_peak_working_set={}KiB", peak / 1024);
+        drop(app);
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&root).is_ok() || !root.exists() { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

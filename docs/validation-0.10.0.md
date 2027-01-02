@@ -10,7 +10,13 @@ From a Windows checkout of Development:
 cargo +stable test --locked --all-targets
 cargo +stable build --locked --release
 cargo +stable test --locked --release large_folder_release_benchmark -- --ignored --nocapture
+cargo +stable test --locked --release full_resolution_decode_benchmark -- --ignored --nocapture
+cargo +stable test --locked --release native_window_smoke_test -- --ignored --nocapture
 ```
+
+The native smoke test creates a temporary Win32 window and briefly enters fullscreen; run it on a test desktop. It sends real shell drop and keyboard messages to the app's window procedure, verifies native child button labels and positions, grid search, navigation, append/replace behavior, fullscreen bounds on the available monitor(s) and Escape exit. It does not simulate a real mouse/Explorer gesture, check the foreground focus order with a screen reader, or establish physical mixed-DPI transitions. The disk restart regression reconstructs the app from an actual temporary preferences file and saved playlist, checks missing-photo skipping, order, history and disabled startup/explicit launch behavior; it does not restart a separate executable process.
+
+The separate release-mode full-resolution synthetic test decodes 4000×3000 JPEG, 3840×2160 PNG and 3000×2000 BMP fixtures, skips a corrupt image, replaces the slideshow during pending work, verifies the current frame and bounded visible thumbnails, and reports timings and peak working set. The mixed-format fixtures are generated patterns, not a large collection of real camera photos. Both new release-mode tests run in Windows CI; results are pending until CI completes.
 
 The ordinary suite tests startup settings defaults and round-trip persistence, explicit launch paths, multiple folder drop modes and overlapping folder deduplication, 1,000/10,000-entry grid and filmstrip behavior, and simulated DPI geometry including grouped grid and hidden fullscreen controls. Windows CI also runs the release-mode synthetic benchmark in a separate test process and records runner OS, CPU and RAM. It generates valid 16×12 BMP files and reports scan and first-photo time, median and worst latency across ten next and ten previous actions, grouped date-sort time, current working set and cumulative process peak working set. It exercises automatic fullscreen state and combined-session restoration, but is not a representative high-resolution image stress test or a physical monitor test.
 

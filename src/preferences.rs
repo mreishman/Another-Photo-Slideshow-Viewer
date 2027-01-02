@@ -55,9 +55,12 @@ impl Preferences {
     }
 
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .map_or_else(Self::default, |data| Self::parse(&data))
+        Self::path().map_or_else(Self::default, |path| Self::load_from(&path))
+    }
+
+    pub(crate) fn load_from(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .map_or_else(|_| Self::default(), |data| Self::parse(&data))
     }
 
     fn parse(data: &str) -> Self {
@@ -122,7 +125,7 @@ impl Preferences {
         self.save_to(&path)
     }
 
-    fn save_to(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn save_to(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path.parent().expect("preferences directory"))?;
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
         let result = (|| {

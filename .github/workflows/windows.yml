@@ -32,6 +32,10 @@ jobs:
           Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
           cargo +stable test --locked --release large_folder_release_benchmark -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { throw 'Large-folder benchmark failed.' }
+      - name: Full-resolution synthetic decode
+        run: cargo +stable test --locked --release full_resolution_decode_benchmark -- --ignored --nocapture
+      - name: Native Win32 window smoke test
+        run: cargo +stable test --locked --release native_window_smoke_test -- --ignored --nocapture
 
   release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
